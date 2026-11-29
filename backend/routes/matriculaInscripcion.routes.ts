@@ -8,8 +8,18 @@ const router = Router();
 
 // Ajusta esta carpeta si en pagosMatricula.routes.ts usas otro subdirectorio de uploads
 const vouchersUploadDir = path.join(__dirname, "../uploads/vouchers");
+const BATCH_CHUNK_SIZE = 50;
+const MAX_BATCH_IDS = 500;
 
-function eliminarVoucherFisico(voucherUrl: string | null | undefined) {
+function chunkArray<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function eliminarVoucherFisico(voucherUrl: string | null | undefined): Promise<void> {
   if (!voucherUrl) return;
   const safeName = path.basename(voucherUrl);
   if (!safeName || safeName === "." || safeName === "..") return;
@@ -18,12 +28,22 @@ function eliminarVoucherFisico(voucherUrl: string | null | undefined) {
   const resolvedFile = path.resolve(vouchersUploadDir, safeName);
   if (!resolvedFile.startsWith(resolvedBase + path.sep)) return;
 
-  if (fs.existsSync(resolvedFile)) {
-    try {
-      fs.unlinkSync(resolvedFile);
-    } catch (err) {
+  try {
+    await fs.promises.unlink(resolvedFile);
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") {
       console.error(`Error al eliminar archivo de voucher ${safeName}:`, err);
     }
+  }
+}
+
+async function limpiarVouchersEnBloques(voucherUrls: (string | null)[]): Promise<void> {
+  const urlsValidas = voucherUrls.filter((u): u is string => Boolean(u));
+  if (urlsValidas.length === 0) return;
+
+  const chunks = chunkArray(urlsValidas, BATCH_CHUNK_SIZE);
+  for (const chunk of chunks) {
+    await Promise.allSettled(chunk.map((url) => eliminarVoucherFisico(url)));
   }
 }
 
@@ -113,13 +133,14 @@ router.post("/consultar-credenciales", async (req: Request, res: Response) => {
         normalizarComparacion(item.nombresEstudiante) ===
           normalizarComparacion(String(nombresEstudiante)) &&
         normalizarComparacion(item.apellidosEstudiante) ===
-          normalizarComparacion(String(apellidosEstudiante)),
+          normalizarComparacion(String(apellidosEstudiante))
     );
 
     if (!coincidencia || !coincidencia.pagoMatricula) {
       return res.status(404).json({
         encontrado: false,
-        message: "No estás Matriculado, Matricúlate para ser Parte de esta gran Familia Cayrina.",
+        message:
+          "No estás Matriculado, Matricúlate para ser Parte de esta gran Familia Cayrina.",
       });
     }
 
@@ -167,18 +188,26 @@ router.post("/", async (req: Request, res: Response) => {
       !nombresApoderado ||
       !telefono
     ) {
-      return res.status(400).json({ error: "Faltan campos obligatorios para la inscripción." });
+      return res
+        .status(400)
+        .json({ error: "Faltan campos obligatorios para la inscripción." });
     }
 
-    if (tieneOpcion === "Si" && (!detalleOpcion || String(detalleOpcion).trim() === "")) {
+    if (
+      tieneOpcion === "Si" &&
+      (!detalleOpcion || String(detalleOpcion).trim() === "")
+    ) {
       return res.status(400).json({
-        error: "El nombre de la institución de procedencia es obligatorio si provienes de otro colegio.",
+        error:
+          "El nombre de la institución de procedencia es obligatorio si provienes de otro colegio.",
       });
     }
 
     const dniLimpio = String(dniEstudiante).trim();
     if (!/^\d{8}$/.test(dniLimpio)) {
-      return res.status(400).json({ error: "El DNI debe contener exactamente 8 dígitos numéricos." });
+      return res
+        .status(400)
+        .json({ error: "El DNI debe contener exactamente 8 dígitos numéricos." });
     }
 
     const passwordClara = construirPasswordPago(dniLimpio);
@@ -258,7 +287,9 @@ router.post("/", async (req: Request, res: Response) => {
       });
     }
     console.error("Error al registrar la matrícula:", error);
-    return res.status(500).json({ error: "Error interno al procesar la inscripción" });
+    return res
+      .status(500)
+      .json({ error: "Error interno al procesar la inscripción" });
   }
 });
 
@@ -267,27 +298,48 @@ router.post("/importar", async (req: Request, res: Response) => {
     const { matriculas } = req.body;
 
     if (!Array.isArray(matriculas) || matriculas.length === 0) {
-      return res.status(400).json({ error: "No se proporcionaron datos válidos para importar" });
+      return res
+        .status(400)
+        .json({ error: "No se proporcionaron datos válidos para importar" });
     }
 
     const datosAInsertar = matriculas
       .map((item: any) => ({
         sede: String(item.sede || item.SEDE || "Colegio Cayros").trim(),
         nombresEstudiante: normalizarMayusculas(
-          String(item.nombresestudiante || item.NOMBRES_ESTUDIANTE || item.nombres || ""),
+          String(
+            item.nombresestudiante ||
+              item.NOMBRES_ESTUDIANTE ||
+              item.nombres ||
+              ""
+          )
         ),
         apellidosEstudiante: normalizarMayusculas(
-          String(item.apellidosestudiante || item.APELLIDOS_ESTUDIANTE || item.apellidos || ""),
+          String(
+            item.apellidosestudiante ||
+              item.APELLIDOS_ESTUDIANTE ||
+              item.apellidos ||
+              ""
+          )
         ),
-        dniEstudiante: String(item.dniestudiante || item.DNI_ESTUDIANTE || item.dni || "").trim(),
+        dniEstudiante: String(
+          item.dniestudiante || item.DNI_ESTUDIANTE || item.dni || ""
+        ).trim(),
         nivel: String(item.nivel || item.NIVEL || "Primaria").trim(),
         grado: String(item.grado || item.GRADO || "1ro").trim(),
         nombresApoderado: normalizarMayusculas(
-          String(item.nombresapoderado || item.NOMBRES_APODERADO || item.apoderado || ""),
+          String(
+            item.nombresapoderado ||
+              item.NOMBRES_APODERADO ||
+              item.apoderado ||
+              ""
+          )
         ),
         telefono: String(item.telefono || item.TELEFONO || "").trim(),
         email:
-          item.email || item.EMAIL ? String(item.email || item.EMAIL).trim().toLowerCase() : null,
+          item.email || item.EMAIL
+            ? String(item.email || item.EMAIL).trim().toLowerCase()
+            : null,
         mensaje:
           item.mensaje || item.MENSAJE
             ? normalizarMayusculas(String(item.mensaje || item.MENSAJE))
@@ -298,31 +350,40 @@ router.post("/importar", async (req: Request, res: Response) => {
             : null,
         detalleOpcion:
           item.detalleOpcion || item.DETALLE_OPCION
-            ? normalizarMayusculas(String(item.detalleOpcion || item.DETALLE_OPCION))
+            ? normalizarMayusculas(
+                String(item.detalleOpcion || item.DETALLE_OPCION)
+              )
             : null,
       }))
       .filter(
         (item) =>
           /^\d{8}$/.test(item.dniEstudiante) &&
           item.nombresEstudiante.length > 0 &&
-          item.apellidosEstudiante.length > 0,
+          item.apellidosEstudiante.length > 0
       );
 
     if (datosAInsertar.length === 0) {
       return res.status(400).json({
-        error: "Ningún registro cumple con DNI de 8 dígitos, nombres y apellidos válidos.",
+        error:
+          "Ningún registro cumple con DNI de 8 dígitos, nombres y apellidos válidos.",
       });
     }
 
-    const resultado = await prisma.matriculaInscripcion.createMany({
-      data: datosAInsertar,
-      skipDuplicates: true,
-    });
+    let totalInsertados = 0;
+    const chunks = chunkArray(datosAInsertar, BATCH_CHUNK_SIZE);
+
+    for (const chunk of chunks) {
+      const resultado = await prisma.matriculaInscripcion.createMany({
+        data: chunk,
+        skipDuplicates: true,
+      });
+      totalInsertados += resultado.count;
+    }
 
     return res.status(201).json({
       success: true,
-      message: `${resultado.count} matrículas importadas correctamente`,
-      count: resultado.count,
+      message: `${totalInsertados} matrículas importadas correctamente`,
+      count: totalInsertados,
     });
   } catch (error) {
     console.error("Error en la importación masiva de matrículas:", error);
@@ -339,42 +400,60 @@ router.post("/eliminar-masivo", async (req: Request, res: Response) => {
       new Set<number>(
         rawIds
           .map((id: unknown): number => Number(id))
-          .filter((id: number): id is number => Number.isInteger(id) && id > 0),
-      ),
+          .filter((id: number): id is number => Number.isInteger(id) && id > 0)
+      )
     );
 
     if (ids.length === 0) {
-      return res.status(400).json({ error: "Debes enviar al menos un ID válido para eliminar." });
+      return res.status(400).json({
+        error: "Debes enviar al menos un ID válido para eliminar.",
+      });
     }
 
-    const pagosConVoucher = await prisma.pagoMatricula.findMany({
-      where: { matriculaId: { in: ids }, voucherUrl: { not: null } },
-      select: { voucherUrl: true },
-    });
-
-    const eliminado = await prisma.$transaction(async (tx) => {
-      await tx.pagoMatricula.deleteMany({
-        where: { matriculaId: { in: ids } },
+    if (ids.length > MAX_BATCH_IDS) {
+      return res.status(400).json({
+        error: `Puedes eliminar hasta ${MAX_BATCH_IDS} registros por lote.`,
       });
-
-      return tx.matriculaInscripcion.deleteMany({
-        where: { id: { in: ids } },
-      });
-    });
-
-    for (const pago of pagosConVoucher) {
-      eliminarVoucherFisico(pago.voucherUrl);
     }
+
+    const chunks = chunkArray(ids, BATCH_CHUNK_SIZE);
+    let totalEliminados = 0;
+    const vouchersAEliminar: (string | null)[] = [];
+
+    for (const chunkIds of chunks) {
+      const pagosConVoucher = await prisma.pagoMatricula.findMany({
+        where: { matriculaId: { in: chunkIds }, voucherUrl: { not: null } },
+        select: { voucherUrl: true },
+      });
+
+      for (const p of pagosConVoucher) {
+        vouchersAEliminar.push(p.voucherUrl);
+      }
+
+      const eliminadoChunk = await prisma.$transaction(async (tx) => {
+        await tx.pagoMatricula.deleteMany({
+          where: { matriculaId: { in: chunkIds } },
+        });
+
+        return tx.matriculaInscripcion.deleteMany({
+          where: { id: { in: chunkIds } },
+        });
+      });
+
+      totalEliminados += eliminadoChunk.count;
+    }
+
+    await limpiarVouchersEnBloques(vouchersAEliminar);
 
     return res.json({
-      message: `${eliminado.count} solicitud(es) eliminada(s) con éxito.`,
-      count: eliminado.count,
+      message: `${totalEliminados} solicitud(es) eliminada(s) con éxito.`,
+      count: totalEliminados,
     });
   } catch (error) {
     console.error("Error al eliminar solicitudes en masa:", error);
-    return res
-      .status(500)
-      .json({ error: "Error interno al eliminar las solicitudes seleccionadas." });
+    return res.status(500).json({
+      error: "Error interno al eliminar las solicitudes seleccionadas.",
+    });
   }
 });
 
@@ -401,7 +480,9 @@ router.get("/", async (req: Request, res: Response) => {
     return res.json(inscripciones);
   } catch (error) {
     console.error("Error al obtener inscripciones:", error);
-    return res.status(500).json({ error: "Error al obtener las inscripciones" });
+    return res
+      .status(500)
+      .json({ error: "Error al obtener las inscripciones" });
   }
 });
 
@@ -439,19 +520,34 @@ router.put("/:id", async (req: Request, res: Response) => {
           apellidosEstudiante !== undefined
             ? normalizarMayusculas(String(apellidosEstudiante))
             : undefined,
-        dniEstudiante: dniEstudiante !== undefined ? String(dniEstudiante).trim() : undefined,
+        dniEstudiante:
+          dniEstudiante !== undefined ? String(dniEstudiante).trim() : undefined,
         nivel: nivel !== undefined ? String(nivel).trim() : undefined,
         grado: grado !== undefined ? String(grado).trim() : undefined,
         nombresApoderado:
           nombresApoderado !== undefined
             ? normalizarMayusculas(String(nombresApoderado))
             : undefined,
-        telefono: telefono !== undefined ? String(telefono).trim() : undefined,
-        email: email !== undefined ? (email ? String(email).trim().toLowerCase() : null) : undefined,
+        telefono:
+          telefono !== undefined ? String(telefono).trim() : undefined,
+        email:
+          email !== undefined
+            ? email
+              ? String(email).trim().toLowerCase()
+              : null
+            : undefined,
         mensaje:
-          mensaje !== undefined ? (mensaje ? normalizarMayusculas(String(mensaje)) : null) : undefined,
+          mensaje !== undefined
+            ? mensaje
+              ? normalizarMayusculas(String(mensaje))
+              : null
+            : undefined,
         tieneOpcion:
-          tieneOpcion !== undefined ? (tieneOpcion ? String(tieneOpcion).trim() : null) : undefined,
+          tieneOpcion !== undefined
+            ? tieneOpcion
+              ? String(tieneOpcion).trim()
+              : null
+            : undefined,
         detalleOpcion:
           tieneOpcion !== undefined
             ? tieneOpcion === "Si" && detalleOpcion
@@ -461,13 +557,18 @@ router.put("/:id", async (req: Request, res: Response) => {
       },
     });
 
-    return res.json({ message: "Solicitud actualizada con éxito", data: matriculaActualizada });
+    return res.json({
+      message: "Solicitud actualizada con éxito",
+      data: matriculaActualizada,
+    });
   } catch (error: any) {
     if (error?.code === "P2025") {
       return res.status(404).json({ error: "La solicitud no existe." });
     }
     console.error("Error al actualizar la inscripción:", error);
-    return res.status(500).json({ error: "Error al actualizar la solicitud" });
+    return res
+      .status(500)
+      .json({ error: "Error al actualizar la solicitud" });
   }
 });
 
@@ -493,7 +594,7 @@ router.delete("/:id", async (req: Request, res: Response) => {
       });
     });
 
-    eliminarVoucherFisico(pagoAsociado?.voucherUrl);
+    await eliminarVoucherFisico(pagoAsociado?.voucherUrl);
 
     return res.json({ message: "Solicitud eliminada con éxito" });
   } catch (error: any) {

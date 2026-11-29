@@ -1,12 +1,32 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, {
+  useState,
+  useEffect,
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "next/navigation";
 import { Clock, LogOut, CheckCircle2 } from "lucide-react";
-import Sidebar from "./components/Sidebard";
+import Sidebar from "./components/Sidebar";
 
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 const COUNTDOWN_SECONDS = 40;
+
+const subscribeNoop = () => () => {};
+
+function getHasSessionTokenClient(): boolean {
+  try {
+    return Boolean(sessionStorage.getItem("sys_token"));
+  } catch {
+    return false;
+  }
+}
+
+function getHasSessionTokenServer(): boolean {
+  return false;
+}
 
 export default function SysPanelLayout({
   children,
@@ -14,7 +34,12 @@ export default function SysPanelLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const [isAuthorized, setIsAuthorized] = useState(false);
+  const isAuthorized = useSyncExternalStore(
+    subscribeNoop,
+    getHasSessionTokenClient,
+    getHasSessionTokenServer
+  );
+
   const [isExpanded, setIsExpanded] = useState(true);
   const [showWarningModal, setShowWarningModal] = useState(false);
   const [countdown, setCountdown] = useState(COUNTDOWN_SECONDS);
@@ -24,52 +49,40 @@ export default function SysPanelLayout({
     showWarningRef.current = showWarningModal;
   }, [showWarningModal]);
 
-  const handleTimeoutLogout = useCallback(() => {
+  const clearSessionData = useCallback(() => {
     try {
       sessionStorage.clear();
+      localStorage.removeItem("sys_token");
+      localStorage.removeItem("admin_user");
       document.cookie = "sys_token=; path=/; max-age=0; SameSite=Lax";
     } catch {
       // Ignorar errores de almacenamiento en contextos restringidos
     }
-    window.location.href = "/";
   }, []);
 
+  const handleTimeoutLogout = useCallback(() => {
+    clearSessionData();
+    window.location.href = "/";
+  }, [clearSessionData]);
+
   useEffect(() => {
-    let authTimer: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      const token = sessionStorage.getItem("sys_token");
-      if (!token) {
-        router.replace("/syspanel");
-      } else {
-        authTimer = setTimeout(() => {
-          setIsAuthorized(true);
-        }, 0);
-      }
-    } catch {
-      router.replace("/syspanel");
+    if (!isAuthorized) {
+      router.replace("/syspanel/login");
     }
-
-    return () => {
-      if (authTimer) clearTimeout(authTimer);
-    };
-  }, [router]);
+  }, [isAuthorized, router]);
 
   useEffect(() => {
     if (!isAuthorized) return;
 
     let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
-    let warningTimer: ReturnType<typeof setTimeout> | undefined;
 
     const resetInactivityTimers = () => {
       if (showWarningRef.current) return;
       if (inactivityTimer) clearTimeout(inactivityTimer);
 
       inactivityTimer = setTimeout(() => {
-        warningTimer = setTimeout(() => {
-          setShowWarningModal(true);
-          setCountdown(COUNTDOWN_SECONDS);
-        }, 0);
+        setShowWarningModal(true);
+        setCountdown(COUNTDOWN_SECONDS);
       }, INACTIVITY_TIMEOUT_MS);
     };
 
@@ -82,7 +95,6 @@ export default function SysPanelLayout({
 
     return () => {
       if (inactivityTimer) clearTimeout(inactivityTimer);
-      if (warningTimer) clearTimeout(warningTimer);
       events.forEach((event) => {
         window.removeEventListener(event, resetInactivityTimers);
       });
@@ -93,10 +105,8 @@ export default function SysPanelLayout({
     if (!showWarningModal) return;
 
     if (countdown <= 0) {
-      const logoutTimer = setTimeout(() => {
-        handleTimeoutLogout();
-      }, 0);
-      return () => clearTimeout(logoutTimer);
+      handleTimeoutLogout();
+      return;
     }
 
     const timer = setInterval(() => {
@@ -108,7 +118,7 @@ export default function SysPanelLayout({
 
   if (!isAuthorized) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white text-xs font-medium font-['Poppins',sans-serif]">
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white text-xs font-medium">
         Validando acceso seguro al sistema...
       </div>
     );
@@ -117,7 +127,7 @@ export default function SysPanelLayout({
   const progressPercentage = (countdown / COUNTDOWN_SECONDS) * 100;
 
   return (
-    <div className="min-h-screen bg-white flex flex-col lg:flex-row font-['Poppins',sans-serif] relative">
+    <div className="min-h-screen bg-white flex flex-col lg:flex-row relative">
       <Sidebar isExpanded={isExpanded} setIsExpanded={setIsExpanded} />
 
       <main
@@ -177,13 +187,8 @@ export default function SysPanelLayout({
               <button
                 type="button"
                 onClick={() => {
-                  try {
-                    sessionStorage.clear();
-                    document.cookie = "sys_token=; path=/; max-age=0; SameSite=Lax";
-                  } catch {
-                    // Ignorar errores de almacenamiento
-                  }
-                  window.location.href = "/syspanel";
+                  clearSessionData();
+                  window.location.href = "/syspanel/login";
                 }}
                 className="w-full py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-red-500/20 text-slate-300 hover:text-red-400 text-xs font-bold uppercase tracking-wider transition-all cursor-pointer outline-none border border-slate-700/60 flex items-center justify-center gap-2"
               >

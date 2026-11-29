@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useMemo, useState, useCallback } from "react";
-import Link from "next/link";
-import { ArrowLeft, CreditCard, Loader2, AlertTriangle, Trash2, X } from "lucide-react";
+import { CreditCard, Loader2, AlertTriangle, Trash2, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import PagosFiltrosBar, { type FiltroEstadoPago } from "./components/PagosFiltrosBar";
 import PagosTabla, { type RegistroPagoAdmin } from "./components/PagosTabla";
 import PagoRevisionModal from "./components/PagoRevisionModal";
@@ -50,7 +50,7 @@ export default function SyspanelPagosPage() {
   }, []);
 
   useEffect(() => {
-    document.title = "Gestión de Pagos | Syspanel";
+    document.title = "Gestión de Pagos | I.E.P. Cayros";
     let active = true;
 
     const runInitialLoad = async () => {
@@ -140,7 +140,7 @@ export default function SyspanelPagosPage() {
         montoPagado: p.montoPagado ?? "",
         mensajeAdmin: p.mensajeAdmin || "",
       })),
-    [pagosFiltrados],
+    [pagosFiltrados]
   );
 
   const handleImportarPagos = async (importedJson: Record<string, unknown>[]) => {
@@ -168,7 +168,7 @@ export default function SyspanelPagosPage() {
 
   const handleToggleSelect = (id: number) => {
     setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
@@ -179,6 +179,14 @@ export default function SyspanelPagosPage() {
     } else {
       setSelectedIds((prev) => Array.from(new Set([...prev, ...idsPagina])));
     }
+  };
+
+  const handleSelectAllFiltered = () => {
+    setSelectedIds(pagosFiltrados.map((p) => p.id));
+  };
+
+  const handleClearSelection = () => {
+    setSelectedIds([]);
   };
 
   const confirmarEliminacion = useCallback(async () => {
@@ -227,7 +235,13 @@ export default function SyspanelPagosPage() {
     if (!modoEliminacion) return;
 
     const prevOverflow = document.body.style.overflow;
+    const prevPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+
     document.body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) {
+      document.body.style.paddingRight = `${scrollbarWidth}px`;
+    }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !eliminando) {
@@ -247,126 +261,61 @@ export default function SyspanelPagosPage() {
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = prevOverflow || "unset";
+      document.body.style.paddingRight = prevPaddingRight || "0px";
     };
   }, [modoEliminacion, eliminando, confirmarEliminacion]);
 
-  return (
-    <div className="min-h-screen bg-slate-50 py-5 sm:py-8 px-3 sm:px-8">
-      <div className="max-w-7xl mx-auto space-y-5 sm:space-y-6">
-        <div className="space-y-1">
-          <Link
-            href="/syspanel"
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#16275d] hover:text-amber-600 transition-colors"
+  const deleteModalPortal =
+    modoEliminacion && typeof document !== "undefined"
+      ? createPortal(
+          <div
+            onClick={() => {
+              if (!eliminando) setModoEliminacion(null);
+            }}
+            className="fixed inset-0 z-[99999] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Volver al Syspanel</span>
-          </Link>
-          <div className="flex items-center gap-2.5 pt-1">
-            <div className="w-9 h-9 rounded-xl bg-[#111c38] text-amber-400 flex items-center justify-center shrink-0">
-              <CreditCard className="w-5 h-5" />
-            </div>
-            <h1 className="text-xl sm:text-2xl font-bold font-['Poppins',sans-serif] text-[#111c38]">
-              Pagos Institucionales de Matrícula
-            </h1>
-          </div>
-        </div>
-
-        <PagosFiltrosBar
-          busqueda={busqueda}
-          onBusquedaChange={(val) => {
-            setBusqueda(val);
-            setPaginaActual(1);
-          }}
-          estadoFiltro={estadoFiltro}
-          onEstadoFiltroChange={(est) => {
-            setEstadoFiltro(est);
-            setPaginaActual(1);
-          }}
-          conteos={conteos}
-          onLimpiar={() => {
-            setBusqueda("");
-            setEstadoFiltro("TODOS");
-            setPaginaActual(1);
-          }}
-          onRefresh={cargarPagos}
-          isRefreshing={loading}
-          onOpenExportImport={() => setIsExportImportOpen(true)}
-          totalSeleccionados={selectedIds.length}
-          onEliminarSeleccionados={() =>
-            setModoEliminacion({ tipo: "seleccionados", ids: selectedIds })
-          }
-        />
-
-        {errorMsg && (
-          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
-            {errorMsg}
-          </div>
-        )}
-
-        {loading && pagos.length === 0 ? (
-          <div className="bg-white rounded-2xl border border-slate-200/80 p-12 flex items-center justify-center gap-3 text-xs font-semibold text-slate-500">
-            <Loader2 className="w-5 h-5 animate-spin text-[#16275d]" />
-            <span>Cargando registros de pago...</span>
-          </div>
-        ) : (
-          <PagosTabla
-            pagos={pagosPaginados}
-            paginaActual={paginaSegura}
-            totalPaginas={totalPaginas}
-            totalFiltrados={pagosFiltrados.length}
-            porPagina={POR_PAGINA}
-            onCambiarPagina={(num) => setPaginaActual(num)}
-            onRevisar={(pago) => setPagoSeleccionado(pago)}
-            onEliminarUno={(pago) => setModoEliminacion({ tipo: "uno", pago })}
-            selectedIds={selectedIds}
-            onToggleSelect={handleToggleSelect}
-            onToggleSelectPage={handleToggleSelectPage}
-          />
-        )}
-
-        <PagoRevisionModal
-          apiUrl={API_URL}
-          pago={pagoSeleccionado}
-          onClose={() => setPagoSeleccionado(null)}
-          onGuardado={handleActualizado}
-        />
-
-        <ExportImportModal
-          isOpen={isExportImportOpen}
-          onClose={() => setIsExportImportOpen(false)}
-          title="Gestión de Pagos Institucionales"
-          data={datosExportar}
-          filename="reporte-pagos-matricula"
-          onImportData={handleImportarPagos}
-        />
-
-        {modoEliminacion && (
-          <div className="fixed inset-0 z-[99999] bg-slate-950/65 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
-              <div className="bg-rose-600 text-white px-6 py-4 flex items-center justify-between">
-                <div className="flex items-center gap-2.5">
-                  <AlertTriangle className="w-5 h-5 shrink-0" />
-                  <div>
-                    <h3 className="text-sm sm:text-base font-extrabold">Confirmar Eliminación</h3>
-                    <p className="text-[11px] text-rose-100">
-                      Presiona Enter para confirmar o Esc para cancelar
+            <div
+              onClick={(e) => e.stopPropagation()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="eliminar-pago-title"
+              className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl space-y-4 my-auto"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3
+                      id="eliminar-pago-title"
+                      className="text-sm font-bold text-[#16275d] tracking-tight"
+                    >
+                      {modoEliminacion.tipo === "uno"
+                        ? "Eliminar Registro de Pago"
+                        : "Eliminar Pagos Seleccionados"}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Esta acción no se puede deshacer.
                     </p>
                   </div>
                 </div>
+
                 <button
                   type="button"
                   onClick={() => setModoEliminacion(null)}
                   disabled={eliminando}
-                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 cursor-pointer disabled:opacity-50"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer outline-none disabled:opacity-40 shrink-0"
+                  aria-label="Cerrar modal"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div className="p-6 text-xs sm:text-sm text-slate-600 space-y-2">
-                {modoEliminacion.tipo === "uno" && (
+              <div className="text-xs text-slate-600 leading-relaxed">
+                {modoEliminacion.tipo === "uno" ? (
                   <p>
-                    ¿Deseas eliminar el registro de pago{" "}
+                    ¿Seguro que deseas eliminar el registro de pago{" "}
                     <strong className="text-slate-900 font-mono">
                       {modoEliminacion.pago.codigoPago}
                     </strong>{" "}
@@ -377,24 +326,24 @@ export default function SyspanelPagosPage() {
                     </strong>
                     ?
                   </p>
-                )}
-
-                {modoEliminacion.tipo === "seleccionados" && (
+                ) : (
                   <p>
-                    ¿Deseas eliminar los{" "}
-                    <strong className="text-slate-900">{modoEliminacion.ids.length}</strong>{" "}
-                    registros seleccionados?
+                    ¿Seguro que deseas eliminar los{" "}
+                    <strong className="text-slate-900">
+                      {modoEliminacion.ids.length} registros
+                    </strong>{" "}
+                    seleccionados de forma permanente?
                   </p>
                 )}
               </div>
 
-              <div className="bg-slate-50 px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   data-cancel-delete="true"
                   onClick={() => setModoEliminacion(null)}
                   disabled={eliminando}
-                  className="px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
                 >
                   Cancelar
                 </button>
@@ -402,16 +351,126 @@ export default function SyspanelPagosPage() {
                   type="button"
                   onClick={() => void confirmarEliminacion()}
                   disabled={eliminando}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>{eliminando ? "Eliminando..." : "Sí, eliminar"}</span>
+                  <span>
+                    {eliminando
+                      ? "Eliminando..."
+                      : modoEliminacion.tipo === "uno"
+                        ? "Eliminar"
+                        : `Eliminar (${modoEliminacion.ids.length})`}
+                  </span>
                 </button>
               </div>
             </div>
+          </div>,
+          document.body
+        )
+      : null;
+
+  return (
+    <div className="w-full space-y-5 sm:space-y-6">
+      <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-[#16275d]/8 border border-[#16275d]/15 text-[#16275d] flex items-center justify-center shrink-0">
+            <CreditCard className="w-5 h-5" />
           </div>
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold text-[#16275d] tracking-tight truncate">
+              Pagos Institucionales de Matrícula
+            </h1>
+            <p className="text-xs text-slate-500">
+              Revisa comprobantes, gestiona ventanas de corrección y controla el estado de pagos.
+            </p>
+          </div>
+        </div>
+
+        {!loading && !errorMsg && (
+          <span className="text-xs text-slate-500 shrink-0">
+            Total:{" "}
+            <strong className="font-bold text-slate-800">
+              {pagosFiltrados.length}
+            </strong>
+          </span>
         )}
-      </div>
+      </section>
+
+      <PagosFiltrosBar
+        busqueda={busqueda}
+        onBusquedaChange={(val) => {
+          setBusqueda(val);
+          setPaginaActual(1);
+        }}
+        estadoFiltro={estadoFiltro}
+        onEstadoFiltroChange={(est) => {
+          setEstadoFiltro(est);
+          setPaginaActual(1);
+        }}
+        conteos={conteos}
+        onLimpiar={() => {
+          setBusqueda("");
+          setEstadoFiltro("TODOS");
+          setPaginaActual(1);
+        }}
+        onRefresh={() => void cargarPagos()}
+        isRefreshing={loading}
+        onOpenExportImport={() => setIsExportImportOpen(true)}
+      />
+
+      {errorMsg && (
+        <section className="p-4 rounded-2xl bg-rose-50 border border-rose-200/80 text-rose-700 text-xs font-semibold">
+          {errorMsg}
+        </section>
+      )}
+
+      {loading && pagos.length === 0 ? (
+        <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3">
+          {[1, 2, 3, 4].map((n) => (
+            <div
+              key={n}
+              className="h-12 bg-slate-100 animate-pulse rounded-xl"
+            />
+          ))}
+        </section>
+      ) : (
+        <PagosTabla
+          pagos={pagosPaginados}
+          totalFilteredCount={pagosFiltrados.length}
+          paginaActual={paginaSegura}
+          totalPaginas={totalPaginas}
+          porPagina={POR_PAGINA}
+          onCambiarPagina={(num) => setPaginaActual(num)}
+          onRevisar={(pago) => setPagoSeleccionado(pago)}
+          onEliminarUno={(pago) => setModoEliminacion({ tipo: "uno", pago })}
+          onEliminarSeleccionados={() =>
+            setModoEliminacion({ tipo: "seleccionados", ids: selectedIds })
+          }
+          onSelectAllFiltered={handleSelectAllFiltered}
+          onClearSelection={handleClearSelection}
+          selectedIds={selectedIds}
+          onToggleSelect={handleToggleSelect}
+          onToggleSelectPage={handleToggleSelectPage}
+        />
+      )}
+
+      <PagoRevisionModal
+        apiUrl={API_URL}
+        pago={pagoSeleccionado}
+        onClose={() => setPagoSeleccionado(null)}
+        onGuardado={handleActualizado}
+      />
+
+      <ExportImportModal
+        isOpen={isExportImportOpen}
+        onClose={() => setIsExportImportOpen(false)}
+        title="Gestión de Pagos Institucionales"
+        data={datosExportar}
+        filename="reporte-pagos-matricula"
+        onImportData={handleImportarPagos}
+      />
+
+      {deleteModalPortal}
     </div>
   );
 }

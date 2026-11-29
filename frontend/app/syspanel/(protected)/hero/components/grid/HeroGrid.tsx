@@ -1,6 +1,6 @@
 "use client";
 
-import { ImageIcon, Plus } from "lucide-react";
+import { ImageIcon, RotateCcw } from "lucide-react";
 import HeroCard, { HeroSlideItem } from "./HeroCard";
 import HeroFilters, { SortOption } from "./HeroFilters";
 import HeroPagination from "./HeroPagination";
@@ -33,67 +33,76 @@ export default function HeroGrid({
   onDateChange,
   sortOption,
   onSortChange,
-  onOpenCreate,
   currentPage,
   totalPages,
   onPageChange,
   totalItems,
   itemsPerPage,
 }: HeroGridProps) {
-  return (
-    <div className="bg-white border border-slate-200/80 rounded-2xl p-4 sm:p-6 shadow-xs space-y-6 w-full select-none">
-      <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 w-full">
-        <div className="flex-1 w-full min-w-0">
-          <HeroFilters
-            searchQuery={searchQuery}
-            onSearchChange={onSearchChange}
-            selectedDate={selectedDate}
-            onDateChange={onDateChange}
-            sortOption={sortOption}
-            onSortChange={onSortChange}
-          />
-        </div>
+  const hasActiveFilters = Boolean(searchQuery.trim() || selectedDate);
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.currentTarget.blur();
-            onOpenCreate();
-          }}
-          className="w-full xl:w-auto inline-flex items-center justify-center gap-2 bg-[#16275d] hover:bg-[#111c38] text-amber-400 text-xs font-bold px-5 py-3 rounded-xl border border-[#16275d] shadow-sm transition-colors duration-200 cursor-pointer shrink-0 group truncate focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 active:scale-[0.98]"
-        >
-          <Plus className="w-4 h-4 text-amber-400 stroke-[2.5] shrink-0" />
-          <span className="truncate">Nuevo Banner</span>
-        </button>
-      </div>
+  const handleClearFilters = () => {
+    onSearchChange("");
+    onDateChange("");
+  };
+
+  return (
+    <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 space-y-5 sm:space-y-6 w-full select-none">
+      <HeroFilters
+        searchQuery={searchQuery}
+        onSearchChange={onSearchChange}
+        selectedDate={selectedDate}
+        onDateChange={onDateChange}
+        sortOption={sortOption}
+        onSortChange={onSortChange}
+      />
 
       {images.length === 0 ? (
-        <div className="text-center py-16 sm:py-20 px-4 bg-slate-50/50 rounded-2xl border-2 border-dashed border-slate-200 flex flex-col items-center justify-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-            <ImageIcon className="w-6 h-6 stroke-[1.5]" />
+        <div className="text-center py-14 sm:py-16 px-4 bg-slate-50/50 rounded-2xl border-2 border-dashed border-slate-200/90 flex flex-col items-center justify-center gap-3 transition-colors">
+          <div className="w-11 h-11 rounded-2xl bg-white border border-dashed border-slate-300 text-[#16275d] flex items-center justify-center shrink-0">
+            <ImageIcon className="w-5 h-5" />
           </div>
+
           <div className="space-y-1">
-            <p className="text-slate-800 text-sm font-bold">No hay slides en el Hero todavía</p>
-            <p className="text-slate-400 text-xs font-medium">
-              Sube un nuevo banner usando el botón superior.
+            <p className="text-slate-800 text-sm font-bold">
+              {hasActiveFilters
+                ? "No se encontraron banners con esos filtros"
+                : "No hay banners registrados aún"}
+            </p>
+            <p className="text-slate-500 text-xs font-medium max-w-sm mx-auto">
+              {hasActiveFilters
+                ? "Intenta con otro título o fecha, o restablece los filtros."
+                : "Usa el botón superior de la página para agregar tu primer banner."}
             </p>
           </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-dashed border-slate-300 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#16275d]" />
+              <span>Limpiar filtros</span>
+            </button>
+          )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5 items-start">
-          {images.map((item) => (
-            <div key={item.id} className="w-full">
+        <div className="rounded-2xl border border-dashed border-slate-200/90 bg-slate-50/30 p-3 sm:p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 items-start">
+            {images.map((item) => (
               <HeroCard
+                key={item.id}
                 item={item}
                 onToggleStatus={onToggleStatus}
                 onOpenEdit={onOpenEdit}
               />
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
 
-      <div className="w-full pt-2">
+      {totalItems > 0 && (
         <HeroPagination
           currentPage={currentPage}
           totalPages={totalPages}
@@ -101,7 +110,7 @@ export default function HeroGrid({
           totalItems={totalItems}
           itemsPerPage={itemsPerPage}
         />
-      </div>
-    </div>
+      )}
+    </section>
   );
 }

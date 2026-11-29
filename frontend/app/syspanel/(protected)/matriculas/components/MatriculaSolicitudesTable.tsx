@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import {
   Trash2,
   FileText,
@@ -14,6 +15,7 @@ import {
   AlertTriangle,
   School,
   KeyRound,
+  CheckSquare,
 } from "lucide-react";
 import MatriculaFilter from "./MatriculaFilter";
 import Pagination from "./Pagination";
@@ -51,6 +53,7 @@ export interface SolicitudMatricula {
 interface MatriculaSolicitudesTableProps {
   solicitudes: SolicitudMatricula[];
   loading: boolean;
+  error?: boolean;
   isRefreshing: boolean;
   onRefresh: () => Promise<void> | void;
   onDeleteOne: (id: number) => Promise<boolean>;
@@ -72,6 +75,7 @@ function toLocalDateKey(dateValue: string): string {
 export default function MatriculaSolicitudesTable({
   solicitudes,
   loading,
+  error = false,
   isRefreshing,
   onRefresh,
   onDeleteOne,
@@ -85,11 +89,16 @@ export default function MatriculaSolicitudesTable({
   const [currentPage, setCurrentPage] = useState(1);
 
   const [deletingId, setDeletingId] = useState<number | null>(null);
-  const [selectedSolicitud, setSelectedSolicitud] = useState<SolicitudMatricula | null>(null);
-  const [solicitudToDelete, setSolicitudToDelete] = useState<SolicitudMatricula | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [selectedSolicitud, setSelectedSolicitud] =
+    useState<SolicitudMatricula | null>(null);
+  const [solicitudToDelete, setSolicitudToDelete] =
+    useState<SolicitudMatricula | null>(null);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
 
   useEffect(() => {
-    setSelectedIds((prev) => prev.filter((id) => solicitudes.some((item) => item.id === id)));
+    const validIds = new Set(solicitudes.map((item) => item.id));
+    setSelectedIds((prev) => prev.filter((id) => validIds.has(id)));
   }, [solicitudes]);
 
   const confirmDelete = useCallback(async () => {
@@ -108,29 +117,38 @@ export default function MatriculaSolicitudesTable({
     }
   }, [solicitudToDelete, deletingId, onDeleteOne]);
 
-  const handleBatchDelete = useCallback(
-    async (ids: number[]) => {
-      await onDeleteSelected(ids);
-      setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
-    },
-    [onDeleteSelected],
-  );
+  const confirmBulkDelete = useCallback(async () => {
+    if (selectedIds.length === 0 || bulkDeleting) return;
+    setBulkDeleting(true);
+    try {
+      await onDeleteSelected(selectedIds);
+      setSelectedIds([]);
+      setIsBulkDeleteOpen(false);
+    } finally {
+      setBulkDeleting(false);
+    }
+  }, [selectedIds, bulkDeleting, onDeleteSelected]);
 
   useEffect(() => {
-    if (!selectedSolicitud && !solicitudToDelete) return;
+    if (!selectedSolicitud && !solicitudToDelete && !isBulkDeleteOpen) return;
 
-    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
+    const previousOverflow = document.body.style.overflow;
+    const previousPaddingRight = document.body.style.paddingRight;
+    const scrollbarWidth =
+      window.innerWidth - document.documentElement.clientWidth;
+
     document.body.style.overflow = "hidden";
     if (scrollbarWidth > 0) {
       document.body.style.paddingRight = `${scrollbarWidth}px`;
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && deletingId === null && !bulkDeleting) {
         e.preventDefault();
         e.stopPropagation();
         setSelectedSolicitud(null);
         setSolicitudToDelete(null);
+        setIsBulkDeleteOpen(false);
         return;
       }
 
@@ -139,7 +157,7 @@ export default function MatriculaSolicitudesTable({
         if (target?.dataset?.cancelDelete === "true") return;
         e.preventDefault();
         e.stopPropagation();
-        confirmDelete();
+        void confirmDelete();
       }
     };
 
@@ -147,25 +165,39 @@ export default function MatriculaSolicitudesTable({
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown, { capture: true });
-      document.body.style.overflow = "unset";
-      document.body.style.paddingRight = "0px";
+      document.body.style.overflow = previousOverflow;
+      document.body.style.paddingRight = previousPaddingRight;
     };
-  }, [selectedSolicitud, solicitudToDelete, deletingId, confirmDelete]);
+  }, [
+    selectedSolicitud,
+    solicitudToDelete,
+    isBulkDeleteOpen,
+    deletingId,
+    bulkDeleting,
+    confirmDelete,
+  ]);
+
+  const normalizedQuery = searchTerm.trim().toLowerCase();
 
   const filtered = solicitudes.filter((item) => {
-    const q = searchTerm.toLowerCase();
-    const fullName = `${item.nombresEstudiante} ${item.apellidosEstudiante}`.toLowerCase();
+    const fullName =
+      `${item.nombresEstudiante} ${item.apellidosEstudiante}`.toLowerCase();
     const codigoPago = item.pagoMatricula?.codigoPago?.toLowerCase() || "";
     const matchesSearch =
-      fullName.includes(q) ||
-      codigoPago.includes(q) ||
-      item.nombresApoderado.toLowerCase().includes(q) ||
-      item.dniEstudiante.includes(q) ||
-      item.sede.toLowerCase().includes(q) ||
-      item.telefono.includes(q) ||
-      (item.detalleOpcion && item.detalleOpcion.toLowerCase().includes(q));
+      !normalizedQuery ||
+      fullName.includes(normalizedQuery) ||
+      codigoPago.includes(normalizedQuery) ||
+      item.nombresApoderado.toLowerCase().includes(normalizedQuery) ||
+      item.dniEstudiante.includes(searchTerm.trim()) ||
+      item.sede.toLowerCase().includes(normalizedQuery) ||
+      item.telefono.includes(searchTerm.trim()) ||
+      Boolean(
+        item.detalleOpcion &&
+          item.detalleOpcion.toLowerCase().includes(normalizedQuery)
+      );
 
-    const matchesDate = !selectedDate || toLocalDateKey(item.createdAt) === selectedDate;
+    const matchesDate =
+      !selectedDate || toLocalDateKey(item.createdAt) === selectedDate;
     return matchesSearch && matchesDate;
   });
 
@@ -178,31 +210,37 @@ export default function MatriculaSolicitudesTable({
     }
     if (sortOrder === "az") {
       return `${a.nombresEstudiante} ${a.apellidosEstudiante}`.localeCompare(
-        `${b.nombresEstudiante} ${b.apellidosEstudiante}`,
+        `${b.nombresEstudiante} ${b.apellidosEstudiante}`
       );
     }
     if (sortOrder === "za") {
       return `${b.nombresEstudiante} ${b.apellidosEstudiante}`.localeCompare(
-        `${a.nombresEstudiante} ${a.apellidosEstudiante}`,
+        `${a.nombresEstudiante} ${a.apellidosEstudiante}`
       );
     }
     return 0;
   });
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / ITEMS_PER_PAGE));
-  const safePage = Math.min(currentPage, totalPages);
+  const totalPages = Math.ceil(sorted.length / ITEMS_PER_PAGE);
+  const safePage =
+    totalPages > 0 ? Math.min(Math.max(1, currentPage), totalPages) : 1;
   const paginatedData = sorted.slice(
     (safePage - 1) * ITEMS_PER_PAGE,
-    safePage * ITEMS_PER_PAGE,
+    safePage * ITEMS_PER_PAGE
   );
 
-  const pageIds = paginatedData.map((item) => item.id);
+  const selectedSet = new Set(selectedIds);
   const allPageSelected =
-    pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+    paginatedData.length > 0 &&
+    paginatedData.every((item) => selectedSet.has(item.id));
+  const somePageSelected =
+    paginatedData.some((item) => selectedSet.has(item.id)) && !allPageSelected;
 
   const toggleSelectAllPage = () => {
+    const pageIds = paginatedData.map((item) => item.id);
     if (allPageSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+      const pageSet = new Set(pageIds);
+      setSelectedIds((prev) => prev.filter((id) => !pageSet.has(id)));
     } else {
       setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
@@ -210,12 +248,453 @@ export default function MatriculaSolicitudesTable({
 
   const toggleSelectRow = (id: number) => {
     setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id],
+      prev.includes(id)
+        ? prev.filter((itemId) => itemId !== id)
+        : [...prev, id]
     );
   };
 
+  const selectAllFiltered = () => {
+    setSelectedIds(sorted.map((item) => item.id));
+  };
+
+  const clearSelection = () => {
+    setSelectedIds([]);
+  };
+
+  const modalsPortal =
+    typeof document !== "undefined"
+      ? createPortal(
+          <>
+            {selectedSolicitud && (
+              <div
+                onClick={() => setSelectedSolicitud(null)}
+                className="fixed inset-0 z-[99999] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="detalle-matricula-title"
+                  className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-xl p-5 sm:p-6 shadow-2xl space-y-4 my-auto"
+                >
+                  <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-[#16275d]/8 border border-[#16275d]/15 text-[#16275d] flex items-center justify-center shrink-0">
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3
+                          id="detalle-matricula-title"
+                          className="text-sm font-bold text-[#16275d] tracking-tight truncate"
+                        >
+                          Detalle de Pre-Inscripción
+                        </h3>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          ID Solicitud #{selectedSolicitud.id}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setSelectedSolicitud(null);
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer outline-none shrink-0"
+                      aria-label="Cerrar detalle"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-4 text-xs max-h-[70vh] overflow-y-auto pr-0.5">
+                    <div className="bg-[#111c38] text-white px-4 py-3 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="block text-[10px] uppercase font-bold tracking-wider text-amber-400">
+                            ID Único de Pago
+                          </span>
+                          <span className="font-mono text-xs font-bold text-white truncate block">
+                            {selectedSolicitud.pagoMatricula?.codigoPago ||
+                              "No asignado"}
+                          </span>
+                        </div>
+                      </div>
+                      {selectedSolicitud.pagoMatricula?.estado && (
+                        <span className="inline-block self-start sm:self-center text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/10 text-amber-300 shrink-0">
+                          {selectedSolicitud.pagoMatricula.estado.replace(
+                            "_",
+                            " "
+                          )}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/70">
+                      <div className="flex items-center gap-2.5">
+                        <Building className="w-4 h-4 text-[#16275d] shrink-0" />
+                        <div>
+                          <span className="block text-[10px] uppercase font-bold text-slate-400">
+                            Sede
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {selectedSolicitud.sede}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <Calendar className="w-4 h-4 text-[#16275d] shrink-0" />
+                        <div>
+                          <span className="block text-[10px] uppercase font-bold text-slate-400">
+                            Fecha de registro
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {new Date(
+                              selectedSolicitud.createdAt
+                            ).toLocaleString("es-PE", {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 border-b border-slate-100 pb-2">
+                        <User className="w-3.5 h-3.5 text-[#16275d]" />
+                        Datos del Estudiante
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            Nombres y apellidos
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {selectedSolicitud.nombresEstudiante}{" "}
+                            {selectedSolicitud.apellidosEstudiante}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            DNI del estudiante
+                          </span>
+                          <span className="font-semibold text-slate-800 flex items-center gap-1.5 mt-0.5">
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            {selectedSolicitud.dniEstudiante}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            Nivel educativo
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {selectedSolicitud.nivel}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            Grado al que postula
+                          </span>
+                          <span className="inline-block bg-amber-50 text-amber-900 font-bold px-2.5 py-0.5 rounded-lg border border-amber-200/70 mt-0.5">
+                            {selectedSolicitud.grado}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 border-b border-slate-100 pb-2">
+                        <School className="w-3.5 h-3.5 text-[#16275d]" />
+                        Procedencia Escolar
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/70">
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            ¿Viene de otro colegio?
+                          </span>
+                          <span
+                            className={`inline-block font-bold px-2.5 py-0.5 rounded-lg mt-0.5 ${
+                              selectedSolicitud.tieneOpcion === "Si"
+                                ? "bg-amber-100 text-amber-900 border border-amber-200"
+                                : "bg-slate-200/80 text-slate-700"
+                            }`}
+                          >
+                            {selectedSolicitud.tieneOpcion === "Si"
+                              ? "Sí"
+                              : "No / No especificado"}
+                          </span>
+                        </div>
+                        {selectedSolicitud.tieneOpcion === "Si" && (
+                          <div className="sm:col-span-2">
+                            <span className="text-[11px] text-slate-400 block">
+                              Institución de procedencia
+                            </span>
+                            <span className="font-bold text-slate-900">
+                              {selectedSolicitud.detalleOpcion ||
+                                "No especificado"}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5 border-b border-slate-100 pb-2">
+                        <Phone className="w-3.5 h-3.5 text-[#16275d]" />
+                        Apoderado y Contacto
+                      </h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <span className="text-[11px] text-slate-400 block">
+                            Nombre del apoderado
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {selectedSolicitud.nombresApoderado}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            Teléfono / Celular
+                          </span>
+                          <span className="font-semibold text-slate-800 flex items-center gap-1.5 mt-0.5">
+                            <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            {selectedSolicitud.telefono}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[11px] text-slate-400 block">
+                            Correo electrónico
+                          </span>
+                          <span className="font-semibold text-slate-800 flex items-center gap-1.5 mt-0.5">
+                            <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            {selectedSolicitud.email || "No especificado"}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 border-b border-slate-100 pb-2">
+                        Mensaje / Comentarios
+                      </h4>
+                      <p className="font-medium text-slate-800 bg-slate-50/80 p-3.5 rounded-xl border border-slate-200/70 leading-relaxed whitespace-pre-line">
+                        {selectedSolicitud.mensaje ||
+                          "Sin comentarios adicionales registrados en la solicitud."}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setSelectedSolicitud(null);
+                      }}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#16275d] hover:bg-[#233a7d] text-white text-xs font-bold transition-colors cursor-pointer outline-none"
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {solicitudToDelete && (
+              <div
+                onClick={() => {
+                  if (deletingId === null) setSolicitudToDelete(null);
+                }}
+                className="fixed inset-0 z-[99999] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="eliminar-matricula-title"
+                  className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl space-y-4 my-auto"
+                >
+                  <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3
+                          id="eliminar-matricula-title"
+                          className="text-sm font-bold text-[#16275d] tracking-tight"
+                        >
+                          Eliminar Solicitud
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Esta acción no se puede deshacer.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={deletingId === solicitudToDelete.id}
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setSolicitudToDelete(null);
+                      }}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer outline-none disabled:opacity-40 shrink-0"
+                      aria-label="Cerrar modal"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-3 text-xs">
+                    <p className="text-slate-600 leading-relaxed">
+                      ¿Seguro que deseas eliminar la solicitud de{" "}
+                      <strong className="text-slate-900">
+                        {solicitudToDelete.nombresEstudiante}{" "}
+                        {solicitudToDelete.apellidosEstudiante}
+                      </strong>
+                      ?
+                    </p>
+                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200/70 text-[11px] text-slate-500 space-y-1">
+                      <span className="block font-bold text-slate-700">
+                        DNI: {solicitudToDelete.dniEstudiante}
+                      </span>
+                      {solicitudToDelete.pagoMatricula?.codigoPago && (
+                        <span className="block font-mono font-bold text-[#16275d]">
+                          ID Pago: {solicitudToDelete.pagoMatricula.codigoPago}
+                        </span>
+                      )}
+                      <span className="block text-slate-400">
+                        {solicitudToDelete.nivel} - {solicitudToDelete.grado}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      data-cancel-delete="true"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setSolicitudToDelete(null);
+                      }}
+                      disabled={deletingId === solicitudToDelete.id}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        void confirmDelete();
+                      }}
+                      disabled={deletingId === solicitudToDelete.id}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {deletingId === solicitudToDelete.id
+                          ? "Eliminando..."
+                          : "Eliminar"}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {isBulkDeleteOpen && (
+              <div
+                onClick={() => {
+                  if (!bulkDeleting) setIsBulkDeleteOpen(false);
+                }}
+                className="fixed inset-0 z-[99999] bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="eliminar-matriculas-masivo-title"
+                  className="bg-white border border-slate-200/90 rounded-2xl w-full max-w-md p-5 sm:p-6 shadow-2xl space-y-4 my-auto"
+                >
+                  <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200/80 text-rose-600 flex items-center justify-center shrink-0">
+                        <AlertTriangle className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3
+                          id="eliminar-matriculas-masivo-title"
+                          className="text-sm font-bold text-[#16275d] tracking-tight"
+                        >
+                          Eliminar matrículas seleccionadas
+                        </h3>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          Esta acción no se puede deshacer.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={bulkDeleting}
+                      onClick={() => setIsBulkDeleteOpen(false)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer outline-none disabled:opacity-40 shrink-0"
+                      aria-label="Cerrar modal"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    ¿Estás seguro de eliminar las{" "}
+                    <strong className="text-slate-900">
+                      {selectedIds.length}{" "}
+                      {selectedIds.length === 1
+                        ? "matrícula seleccionada"
+                        : "matrículas seleccionadas"}
+                    </strong>{" "}
+                    de forma permanente?
+                  </p>
+
+                  <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 pt-3 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={bulkDeleting}
+                      onClick={() => setIsBulkDeleteOpen(false)}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkDeleting}
+                      onClick={() => void confirmBulkDelete()}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition-colors cursor-pointer outline-none disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {bulkDeleting
+                          ? "Eliminando..."
+                          : `Eliminar (${selectedIds.length})`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>,
+          document.body
+        )
+      : null;
+
   return (
-    <div className="space-y-4 relative select-none">
+    <div className="space-y-4">
       <MatriculaFilter
         searchTerm={searchTerm}
         setSearchTerm={setSearchTerm}
@@ -229,421 +708,220 @@ export default function MatriculaSolicitudesTable({
         onImportData={onImportData}
         onRefresh={onRefresh}
         isRefreshing={isRefreshing}
-        selectedIds={selectedIds}
-        onDeleteSelected={handleBatchDelete}
       />
 
-      <div className="bg-white border border-slate-200/85 rounded-3xl shadow-sm overflow-hidden">
-        {loading ? (
-          <div className="p-12 text-center text-slate-400 text-xs font-medium">
-            Cargando solicitudes de inscripción...
-          </div>
-        ) : sorted.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 text-xs font-medium">
-            No se encontraron solicitudes registradas con los filtros seleccionados.
-          </div>
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs min-w-[680px]">
-                <thead>
-                  <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
-                    <th className="py-3.5 px-4 w-12 text-center">
-                      <input
-                        type="checkbox"
-                        checked={allPageSelected}
-                        onChange={toggleSelectAllPage}
-                        aria-label="Seleccionar todas las filas de la página"
-                        className="w-4 h-4 rounded border-slate-300 text-[#16275d] focus:ring-[#16275d] cursor-pointer accent-[#16275d]"
-                      />
-                    </th>
-                    <th className="py-3.5 px-4">Estudiante</th>
-                    <th className="py-3.5 px-4">ID Pago</th>
-                    <th className="py-3.5 px-4">Apoderado</th>
-                    <th className="py-3.5 px-4">Fecha</th>
-                    <th className="py-3.5 px-4 w-24 text-center">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                  {paginatedData.map((item) => {
-                    const nombreCompleto = `${item.nombresEstudiante} ${item.apellidosEstudiante}`;
-                    const isChecked = selectedIds.includes(item.id);
+      {selectedIds.length > 0 && (
+        <section className="bg-[#16275d] text-white rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-bold">
+              <CheckSquare className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                {selectedIds.length}{" "}
+                {selectedIds.length === 1
+                  ? "matrícula seleccionada"
+                  : "matrículas seleccionadas"}
+              </span>
+            </span>
 
-                    return (
-                      <tr
-                        key={item.id}
-                        className={`transition-colors ${
-                          isChecked ? "bg-amber-50/40" : "hover:bg-slate-50/80"
-                        }`}
-                      >
-                        <td className="py-4 px-4 text-center">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleSelectRow(item.id)}
-                            aria-label={`Seleccionar a ${nombreCompleto}`}
-                            className="w-4 h-4 rounded border-slate-300 text-[#16275d] focus:ring-[#16275d] cursor-pointer accent-[#16275d]"
-                          />
-                        </td>
-
-                        <td
-                          className="py-4 px-4 font-bold text-slate-900 truncate max-w-[240px]"
-                          title={nombreCompleto}
-                        >
-                          <div className="flex items-center gap-2 truncate">
-                            <User className="w-4 h-4 text-[#16275d] shrink-0" />
-                            <span className="truncate">{nombreCompleto}</span>
-                          </div>
-                        </td>
-
-                        <td className="py-4 px-4 whitespace-nowrap">
-                          {item.pagoMatricula?.codigoPago ? (
-                            <span className="font-mono font-bold text-[#111c38] text-[11px] bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200/70">
-                              {item.pagoMatricula.codigoPago}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-slate-400 italic">
-                              Sin ID asignado
-                            </span>
-                          )}
-                        </td>
-
-                        <td
-                          className="py-4 px-4 text-slate-800 font-semibold truncate max-w-[220px]"
-                          title={item.nombresApoderado}
-                        >
-                          <span className="truncate block">{item.nombresApoderado}</span>
-                        </td>
-
-                        <td className="py-4 px-4 text-slate-500 text-[11px] whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            {new Date(item.createdAt).toLocaleDateString("es-PE", {
-                              day: "2-digit",
-                              month: "short",
-                              year: "numeric",
-                            })}
-                          </div>
-                        </td>
-
-                        <td className="py-4 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                setSelectedSolicitud(item);
-                              }}
-                              className="p-2 text-[#16275d] hover:bg-[#16275d]/10 rounded-xl transition-colors cursor-pointer outline-none"
-                              title="Ver detalle completo"
-                            >
-                              <FileText className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.currentTarget.blur();
-                                setSolicitudToDelete(item);
-                              }}
-                              disabled={deletingId === item.id}
-                              className="p-2 text-rose-500 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer outline-none disabled:opacity-50"
-                              title="Eliminar solicitud"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <Pagination
-              currentPage={safePage}
-              totalPages={totalPages}
-              itemsPerPage={ITEMS_PER_PAGE}
-              totalItems={sorted.length}
-              onPageChange={setCurrentPage}
-            />
-          </>
-        )}
-      </div>
-
-      {selectedSolicitud && (
-        <div className="fixed inset-0 z-[99999] overflow-y-auto bg-slate-950/65 backdrop-blur-md flex min-h-full items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden my-auto flex flex-col">
-            <div className="bg-[#16275d] text-white px-6 py-4.5 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center text-amber-400">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold tracking-tight">
-                    Detalle de Pre-Inscripción
-                  </h3>
-                  <p className="text-xs text-slate-300 font-medium">
-                    ID Solicitud #{selectedSolicitud.id}
-                  </p>
-                </div>
-              </div>
+            {sorted.length > selectedIds.length && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setSelectedSolicitud(null);
-                }}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors cursor-pointer outline-none"
+                onClick={selectAllFiltered}
+                className="text-amber-300 hover:text-amber-200 underline font-semibold cursor-pointer"
               >
-                <X className="w-4 h-4 stroke-[2.5]" />
+                Seleccionar las {sorted.length} filtradas
               </button>
-            </div>
+            )}
+          </div>
 
-            <div className="p-6 sm:p-8 space-y-6 max-h-[75vh] overflow-y-auto custom-scrollbar">
-              <div className="bg-[#111c38] text-white p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
-                  <div>
-                    <span className="block text-[10px] uppercase font-bold tracking-wider text-amber-400">
-                      ID Único de Pago Generado
-                    </span>
-                    <span className="font-mono text-sm font-bold text-white">
-                      {selectedSolicitud.pagoMatricula?.codigoPago || "No asignado"}
-                    </span>
-                  </div>
-                </div>
-                {selectedSolicitud.pagoMatricula?.estado && (
-                  <span className="inline-block self-start sm:self-center text-[11px] font-bold px-3 py-1 rounded-full bg-white/10 text-amber-300">
-                    {selectedSolicitud.pagoMatricula.estado.replace("_", " ")}
-                  </span>
-                )}
-              </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="flex-1 sm:flex-initial px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Deseleccionar
+            </button>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-100">
-                <div className="flex items-center gap-2.5">
-                  <Building className="w-4 h-4 text-amber-600 shrink-0" />
-                  <div>
-                    <span className="block text-[10px] uppercase font-bold text-slate-400">Sede</span>
-                    <span className="text-xs font-bold text-slate-800">
-                      {selectedSolicitud.sede}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <Calendar className="w-4 h-4 text-[#16275d] shrink-0" />
-                  <div>
-                    <span className="block text-[10px] uppercase font-bold text-slate-400">
-                      Fecha de Registro
-                    </span>
-                    <span className="text-xs font-bold text-slate-800">
-                      {new Date(selectedSolicitud.createdAt).toLocaleString("es-PE", {
-                        dateStyle: "medium",
-                        timeStyle: "short",
-                      })}
-                    </span>
-                  </div>
-                </div>
-              </div>
+            <button
+              type="button"
+              onClick={() => setIsBulkDeleteOpen(true)}
+              className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Eliminar ({selectedIds.length})</span>
+            </button>
+          </div>
+        </section>
+      )}
 
-              <div className="space-y-3">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#16275d] flex items-center gap-2 border-b border-slate-100 pb-2">
-                  <User className="w-4 h-4 text-amber-500" />
-                  Datos del Estudiante
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div>
-                    <span className="text-slate-400 block font-medium">Nombres y Apellidos</span>
-                    <span className="font-bold text-slate-900">
-                      {selectedSolicitud.nombresEstudiante} {selectedSolicitud.apellidosEstudiante}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block font-medium">DNI del Estudiante</span>
-                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                      {selectedSolicitud.dniEstudiante}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block font-medium">Nivel Educativo</span>
-                    <span className="font-bold text-slate-900">{selectedSolicitud.nivel}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block font-medium">Grado al que postula</span>
-                    <span className="inline-block bg-amber-50 text-amber-900 font-bold px-2.5 py-0.5 rounded-md border border-amber-200/60 mt-0.5">
-                      {selectedSolicitud.grado}
-                    </span>
-                  </div>
-                </div>
-              </div>
+      {loading ? (
+        <section className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 space-y-3">
+          {[1, 2, 3, 4].map((n) => (
+            <div
+              key={n}
+              className="h-12 bg-slate-100 animate-pulse rounded-xl"
+            />
+          ))}
+        </section>
+      ) : error ? (
+        <section className="p-8 text-center bg-white rounded-2xl border border-rose-200/80 space-y-2">
+          <p className="text-rose-600 font-bold text-xs">
+            No se pudieron cargar las solicitudes de matrícula.
+          </p>
+          <button
+            type="button"
+            onClick={() => void onRefresh()}
+            className="text-xs text-slate-500 hover:text-[#16275d] underline cursor-pointer font-semibold"
+          >
+            Intentar de nuevo
+          </button>
+        </section>
+      ) : sorted.length === 0 ? (
+        <section className="p-10 text-center bg-white border border-dashed border-slate-200 rounded-2xl">
+          <p className="text-slate-400 text-xs font-medium">
+            No se encontraron solicitudes registradas con los filtros
+            seleccionados.
+          </p>
+        </section>
+      ) : (
+        <section className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left min-w-[700px]">
+              <thead className="bg-slate-50/90 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200/80 tracking-wider">
+                <tr>
+                  <th className="px-4 py-3.5 w-11 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allPageSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = somePageSelected;
+                      }}
+                      onChange={toggleSelectAllPage}
+                      aria-label="Seleccionar todas las filas de la página"
+                      className="w-4 h-4 rounded border-slate-300 text-[#16275d] focus:ring-[#16275d] cursor-pointer align-middle"
+                    />
+                  </th>
+                  <th className="px-3 py-3.5 w-12 text-center">#</th>
+                  <th className="px-5 py-3.5">Estudiante</th>
+                  <th className="px-5 py-3.5">ID Pago</th>
+                  <th className="px-5 py-3.5 hidden md:table-cell">
+                    Apoderado
+                  </th>
+                  <th className="px-5 py-3.5 hidden sm:table-cell">Fecha</th>
+                  <th className="px-4 py-3.5 w-24 text-center">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                {paginatedData.map((item, index) => {
+                  const numeroSerie = (safePage - 1) * ITEMS_PER_PAGE + index + 1;
+                  const nombreCompleto = `${item.nombresEstudiante} ${item.apellidosEstudiante}`;
+                  const isChecked = selectedSet.has(item.id);
 
-              <div className="space-y-3">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#16275d] flex items-center gap-2 border-b border-slate-100 pb-2">
-                  <School className="w-4 h-4 text-amber-600" />
-                  Procedencia Escolar
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs bg-slate-50 p-4 rounded-2xl border border-slate-100">
-                  <div>
-                    <span className="text-slate-400 block font-medium">¿Viene de otro colegio?</span>
-                    <span
-                      className={`inline-block font-bold px-2.5 py-0.5 rounded-md mt-0.5 ${
-                        selectedSolicitud.tieneOpcion === "Si"
-                          ? "bg-amber-100 text-amber-900 border border-amber-200"
-                          : "bg-slate-200 text-slate-700"
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`transition-colors ${
+                        isChecked
+                          ? "bg-[#16275d]/[0.04]"
+                          : "hover:bg-slate-50/70"
                       }`}
                     >
-                      {selectedSolicitud.tieneOpcion === "Si" ? "Sí" : "No / No especificado"}
-                    </span>
-                  </div>
-                  {selectedSolicitud.tieneOpcion === "Si" && (
-                    <div className="sm:col-span-2">
-                      <span className="text-slate-400 block font-medium">
-                        Institución de Procedencia (Traslado)
-                      </span>
-                      <span className="font-bold text-slate-900 text-sm">
-                        {selectedSolicitud.detalleOpcion || "No especificado"}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
+                      <td className="px-4 py-3.5 text-center">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectRow(item.id)}
+                          aria-label={`Seleccionar a ${nombreCompleto}`}
+                          className="w-4 h-4 rounded border-slate-300 text-[#16275d] focus:ring-[#16275d] cursor-pointer align-middle"
+                        />
+                      </td>
 
-              <div className="space-y-3">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#16275d] flex items-center gap-2 border-b border-slate-100 pb-2">
-                  <Phone className="w-4 h-4 text-[#16275d]" />
-                  Apoderado y Contacto
-                </h4>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="sm:col-span-2">
-                    <span className="text-slate-400 block font-medium">Nombre del Apoderado</span>
-                    <span className="font-bold text-slate-900">
-                      {selectedSolicitud.nombresApoderado}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block font-medium">Teléfono / Celular</span>
-                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      {selectedSolicitud.telefono}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block font-medium">Correo Electrónico</span>
-                    <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                      <Mail className="w-3.5 h-3.5 text-slate-400" />
-                      {selectedSolicitud.email || "No especificado"}
-                    </span>
-                  </div>
-                </div>
-              </div>
+                      <td className="px-3 py-3.5 text-center font-bold text-slate-400 text-xs">
+                        {numeroSerie}
+                      </td>
 
-              <div className="space-y-2">
-                <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#16275d] flex items-center gap-2 border-b border-slate-100 pb-2">
-                  Mensaje / Comentarios
-                </h4>
-                <p className="text-xs text-slate-600 bg-slate-50 p-3.5 rounded-xl border border-slate-200/60 italic font-medium">
-                  {selectedSolicitud.mensaje ||
-                    "Sin comentarios adicionales registrados en la solicitud."}
-                </p>
-              </div>
-            </div>
+                      <td
+                        className="px-5 py-3.5 font-bold text-slate-900 truncate max-w-[220px]"
+                        title={nombreCompleto}
+                      >
+                        {nombreCompleto}
+                      </td>
 
-            <div className="bg-slate-50 px-6 py-4 border-t border-slate-100 flex justify-end">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setSelectedSolicitud(null);
-                }}
-                className="px-5 py-2.5 rounded-xl bg-[#16275d] hover:bg-[#111c38] text-amber-400 text-xs font-bold transition-all shadow-sm cursor-pointer outline-none border border-[#16275d]"
-              >
-                Cerrar Detalle
-              </button>
-            </div>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        {item.pagoMatricula?.codigoPago ? (
+                          <span className="font-mono font-bold text-[#111c38] text-[11px] bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200/80">
+                            {item.pagoMatricula.codigoPago}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 italic">
+                            Sin ID asignado
+                          </span>
+                        )}
+                      </td>
+
+                      <td
+                        className="px-5 py-3.5 text-slate-800 font-semibold truncate max-w-[200px] hidden md:table-cell"
+                        title={item.nombresApoderado}
+                      >
+                        {item.nombresApoderado}
+                      </td>
+
+                      <td className="px-5 py-3.5 text-slate-500 text-[11px] whitespace-nowrap hidden sm:table-cell">
+                        {new Date(item.createdAt).toLocaleDateString("es-PE", {
+                          day: "2-digit",
+                          month: "short",
+                          year: "numeric",
+                        })}
+                      </td>
+
+                      <td className="px-4 py-3.5 text-center">
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              setSelectedSolicitud(item);
+                            }}
+                            className="p-2 rounded-xl border border-slate-200 bg-white text-[#16275d] hover:bg-blue-50/70 hover:border-blue-200 transition-colors cursor-pointer outline-none"
+                            title="Ver detalle completo"
+                            aria-label="Ver detalle completo"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              setSolicitudToDelete(item);
+                            }}
+                            disabled={deletingId === item.id}
+                            className="p-2 rounded-xl border border-rose-200/80 bg-rose-50/40 text-rose-600 hover:bg-rose-50 hover:border-rose-300 transition-colors cursor-pointer outline-none disabled:opacity-50"
+                            title="Eliminar solicitud"
+                            aria-label="Eliminar solicitud"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </div>
+
+          <Pagination
+            currentPage={safePage}
+            totalPages={totalPages}
+            itemsPerPage={ITEMS_PER_PAGE}
+            totalItems={sorted.length}
+            onPageChange={setCurrentPage}
+          />
+        </section>
       )}
 
-      {solicitudToDelete && (
-        <div className="fixed inset-0 z-[99999] overflow-y-auto bg-slate-950/65 backdrop-blur-md flex min-h-full items-center justify-center p-3 sm:p-6 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden my-auto flex flex-col">
-            <div className="bg-rose-600 text-white px-6 py-4.5 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-white/10 flex items-center justify-center text-white">
-                  <AlertTriangle className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-extrabold tracking-tight">Confirmar Eliminación</h3>
-                  <p className="text-xs text-rose-100 font-medium">
-                    Presiona Enter para confirmar o Esc para cancelar
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setSolicitudToDelete(null);
-                }}
-                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors cursor-pointer outline-none"
-              >
-                <X className="w-4 h-4 stroke-[2.5]" />
-              </button>
-            </div>
-
-            <div className="p-6 sm:p-7 space-y-4">
-              <p className="text-xs sm:text-sm text-slate-600 font-medium leading-relaxed">
-                ¿Estás seguro de eliminar la solicitud de pre-inscripción de{" "}
-                <strong className="text-slate-900">
-                  {solicitudToDelete.nombresEstudiante} {solicitudToDelete.apellidosEstudiante}
-                </strong>
-                ?
-              </p>
-              <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-100 text-xs text-slate-500 space-y-1">
-                <span className="block font-bold text-slate-700">
-                  DNI: {solicitudToDelete.dniEstudiante}
-                </span>
-                {solicitudToDelete.pagoMatricula?.codigoPago && (
-                  <span className="block font-mono font-bold text-[#16275d] text-[11px]">
-                    ID Pago: {solicitudToDelete.pagoMatricula.codigoPago}
-                  </span>
-                )}
-                <span className="block text-[11px] text-slate-400">
-                  Nivel: {solicitudToDelete.nivel} - {solicitudToDelete.grado}
-                </span>
-              </div>
-            </div>
-
-            <div className="bg-slate-50 px-6 py-4 border-t border-slate-100 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                data-cancel-delete="true"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setSolicitudToDelete(null);
-                }}
-                disabled={deletingId === solicitudToDelete.id}
-                className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold transition-all border border-slate-200 shadow-2xs cursor-pointer outline-none disabled:opacity-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  confirmDelete();
-                }}
-                disabled={deletingId === solicitudToDelete.id}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all shadow-sm cursor-pointer outline-none disabled:opacity-50"
-              >
-                <Trash2 className="w-4 h-4" />
-                {deletingId === solicitudToDelete.id ? "Eliminando..." : "Sí, eliminar"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {modalsPortal}
     </div>
   );
 }

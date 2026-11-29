@@ -14,6 +14,22 @@ generator client {
 // ENUMS
 // ==========================================
 
+enum RolUsuario {
+  ADMIN
+  DIRECTOR
+  COORDINADOR
+  SECRETARIA
+  MONITOR
+  SOPORTE
+  EDITOR
+  USUARIO
+}
+
+enum GeneroUsuario {
+  MASCULINO
+  FEMENINO
+}
+
 enum EstadoPagoMatricula {
   PENDIENTE_SUBIDA      // Recién matriculado: ID y clave activos para subir el voucher
   EN_REVISION           // Voucher subido: ID cerrado mientras administración verifica
@@ -23,73 +39,26 @@ enum EstadoPagoMatricula {
 }
 
 // ==========================================
-// MODELOS
+// USUARIOS Y ROLES (/syspanel)
 // ==========================================
 
-model MensajeContacto {
-  id       String   @id @default(uuid())
-  dni      String
-  nombre   String
-  telefono String
-  asunto   String
-  fecha    DateTime @default(now())
-}
-
 model Usuario {
-  id       Int    @id @default(autoincrement())
-  usuario  String @unique
-  password String
+  id            Int           @id @default(autoincrement())
+  nombre        String?
+  usuario       String        @unique
+  password      String
+  rol           RolUsuario    @default(USUARIO)
+  genero        GeneroUsuario @default(MASCULINO)
+  activo        Boolean       @default(true)
+  creadoEn      DateTime      @default(now()) @map("creado_en")
+  actualizadoEn DateTime      @updatedAt @map("actualizado_en")
+
+  @@map("usuarios")
 }
 
-model Galeria {
-  id         Int      @id @default(autoincrement())
-  src        String   @db.Text
-  alt        String
-  isActive   Boolean  @default(true) @map("is_active")
-  isFeatured Boolean  @default(false) @map("is_featured")
-  order      Int      @default(0) @map("order")
-  createdAt  DateTime @default(now()) @map("created_at")
-
-  @@map("galeria")
-}
-
-model Evento {
-  id          Int      @id @default(autoincrement())
-  titulo      String?
-  descripcion String?  @db.Text
-  src         String   @db.Text
-  alt         String
-  isActive    Boolean  @default(true) @map("is_active")
-  isFeatured  Boolean  @default(false) @map("is_featured")
-  order       Int      @default(0) @map("order")
-  createdAt   DateTime @default(now()) @map("created_at")
-
-  @@map("eventos")
-}
-
-model Video {
-  id         Int      @id @default(autoincrement())
-  src        String   @db.Text
-  alt        String
-  isActive   Boolean  @default(true) @map("is_active")
-  isFeatured Boolean  @default(false) @map("is_featured")
-  order      Int      @default(0) @map("order")
-  createdAt  DateTime @default(now()) @map("created_at")
-
-  @@map("videos")
-}
-
-model Hero {
-  id         Int      @id @default(autoincrement())
-  title      String?  @db.Text
-  imageUrl   String   @db.Text @map("image_url")
-  isActive   Boolean  @default(true) @map("is_active")
-  isFeatured Boolean  @default(false) @map("is_featured")
-  order      Int      @default(0) @map("order")
-  createdAt  DateTime @default(now()) @map("created_at")
-
-  @@map("hero")
-}
+// ==========================================
+// MATRÍCULAS, PAGOS Y CONTACTO
+// ==========================================
 
 model AdmisionConfig {
   id          String   @id @default(uuid())
@@ -146,14 +115,33 @@ model PagoMatricula {
   @@map("pagos_matricula")
 }
 
-model MatriculaGaleria {
-  id        Int      @id @default(autoincrement())
-  imageUrl  String
-  title     String?
-  isActive  Boolean  @default(true)
-  order     Int      @default(0)
-  createdAt DateTime @default(now())
+model MensajeContacto {
+  id       String   @id @default(uuid())
+  dni      String
+  nombre   String
+  telefono String
+  asunto   String
+  fecha    DateTime @default(now())
 }
+
+model Boletin {
+  id          Int      @id @default(autoincrement())
+  titulo      String
+  descripcion String?  @db.Text
+  pdfUrl      String   @db.Text @map("pdf_url")
+  fileName    String   @map("file_name")
+  isActive    Boolean  @default(true) @map("is_active")
+  isFeatured  Boolean  @default(false) @map("is_featured")
+  order       Int      @default(0) @map("order")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("boletines")
+}
+
+// ==========================================
+// CONTENIDO MULTIMEDIA Y PORTAL PÚBLICO
+// ==========================================
 
 model ConfiguracionHome {
   id                Int @id @default(1)
@@ -163,19 +151,86 @@ model ConfiguracionHome {
   @@map("configuracion_home")
 }
 
+model Hero {
+  id         Int      @id @default(autoincrement())
+  title      String?  @db.Text
+  imageUrl   String   @db.Text @map("image_url")
+  isActive   Boolean  @default(true) @map("is_active")
+  isFeatured Boolean  @default(false) @map("is_featured")
+  order      Int      @default(0) @map("order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("hero")
+}
+
+model Galeria {
+  id         Int      @id @default(autoincrement())
+  src        String   @db.Text
+  alt        String
+  isActive   Boolean  @default(true) @map("is_active")
+  isFeatured Boolean  @default(false) @map("is_featured")
+  order      Int      @default(0) @map("order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("galeria")
+}
+
+model Evento {
+  id          Int      @id @default(autoincrement())
+  titulo      String?
+  descripcion String?  @db.Text
+  src         String   @db.Text
+  alt         String
+  isActive    Boolean  @default(true) @map("is_active")
+  isFeatured  Boolean  @default(false) @map("is_featured")
+  order       Int      @default(0) @map("order")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@map("eventos")
+}
+
+model Video {
+  id         Int      @id @default(autoincrement())
+  src        String   @db.Text
+  alt        String
+  isActive   Boolean  @default(true) @map("is_active")
+  isFeatured Boolean  @default(false) @map("is_featured")
+  order      Int      @default(0) @map("order")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("videos")
+}
+
+model MatriculaGaleria {
+  id        Int      @id @default(autoincrement())
+  imageUrl  String
+  title     String?
+  isActive  Boolean  @default(true)
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
 // ==========================================
-//  COMANDOS ÚTILES DE PRISMA (REFERENCIA)
+// COMANDOS ÚTILES DE PRISMA (REFERENCIA)
 // ==========================================
-// 
-// 1. Crear y aplicar una migración (cada vez que cambies el schema):
-//    npx prisma migrate dev --name nombre_de_la_migracion
 //
-// 2. Abrir Prisma Studio (interfaz gráfica web para ver tus datos en local):
-//    npx prisma studio
-//
-// 3. Sincronizar la base de datos sin crear archivos de migración (solo desarrollo rápido):
+// 1. Sincronizar cambios rápidos en desarrollo (sin crear migración):
 //    npx prisma db push
 //
-// 4. Regenerar el cliente de Prisma (si actualizas el schema y Node da error de tipos):
+// 2. Crear y aplicar una migración formal (recomendado para historial/producción):
+//    npx prisma migrate dev --name add_roles_genero_usuario
+//
+// 3. Aplicar migraciones pendientes en producción / despliegue:
+//    npx prisma migrate deploy
+//
+// 4. Regenerar el cliente de Prisma tras editar schema.prisma:
 //    npx prisma generate
+//
+// 5. Abrir Prisma Studio (explorador visual de datos en local):
+//    npx prisma studio
+//
+// 6. Ejecutar seed (si tienes prisma/seed.ts configurado):
 //    npx prisma db seed
+//
+// 7. Resetear BD en desarrollo y reaplicar migraciones + seed (¡borra datos!):
+//    npx prisma migrate reset

@@ -1,10 +1,16 @@
-import { Router, Request, Response } from "express";
+import { Router, Request, Response, NextFunction } from "express";
 import { prisma } from "../db";
 import multer from "multer";
+import sharp from "sharp";
 import path from "path";
 import fs from "fs";
+import fsp from "fs/promises";
 
 const router = Router();
+
+const MAX_FILE_SIZE_BYTES = 75 * 1024 * 1024; // 75 MB
+const MAX_HERO_WIDTH = 1920;
+const WEBP_QUALITY = 82;
 
 const uploadDir = path.join(__dirname, "../uploads/hero");
 if (!fs.existsSync(uploadDir)) {
@@ -36,48 +42,76 @@ const resolveSafeUploadPath = (srcOrFilename: string): string | null => {
   return resolvedFile;
 };
 
-const deletePhysicalFile = (srcPath: string | null | undefined) => {
+const deletePhysicalFile = async (srcPath: string | null | undefined) => {
   if (!isLocalHeroImage(srcPath)) return;
   const filePath = resolveSafeUploadPath(srcPath);
   if (!filePath) return;
 
-  if (fs.existsSync(filePath)) {
-    try {
-      fs.unlinkSync(filePath);
-    } catch (err) {
+  try {
+    await fsp.unlink(filePath);
+  } catch (err: any) {
+    if (err?.code !== "ENOENT") {
       console.error(`Error al eliminar archivo físico ${path.basename(filePath)}:`, err);
     }
   }
 };
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const rawTitle = req.body.title ? String(req.body.title).trim() : "";
-    const cleanTitle = rawTitle ? slugify(rawTitle) : "hero-slide";
-    const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-    const ext = path.extname(file.originalname).toLowerCase();
-    const filename = `${cleanTitle}-${dateStr}-${randomSuffix}${ext}`;
-    cb(null, filename);
-  },
-});
+const buildWebpFilename = (rawTitle: unknown) => {
+  const titleStr = rawTitle ? String(rawTitle).trim() : "";
+  const cleanTitle = titleStr ? slugify(titleStr) : "hero-slide";
+  const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+  return `${cleanTitle}-${dateStr}-${randomSuffix}.webp`;
+};
+
+const saveBufferAsWebp = async (buffer: Buffer, rawTitle: unknown): Promise<string> => {
+  await fsp.mkdir(uploadDir, { recursive: true });
+  const filename = buildWebpFilename(rawTitle);
+  const outputPath = path.join(uploadDir, filename);
+
+  await sharp(buffer, { animated: true })
+    .rotate()
+    .resize({
+      width: MAX_HERO_WIDTH,
+      withoutEnlargement: true,
+    })
+    .webp({ quality: WEBP_QUALITY })
+    .toFile(outputPath);
+
+  return `/api/hero/image/${filename}`;
+};
 
 const upload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024 },
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_SIZE_BYTES },
   fileFilter: (req, file, cb) => {
-    const allowedTypes = /jpeg|jpg|png|webp|avif/;
-    const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-    const mimetype = allowedTypes.test(file.mimetype);
-    if (extname && mimetype) {
+    const allowedExt = /\.(jpe?g|png|webp|avif)$/i;
+    const allowedMime = /^image\/(jpeg|jpg|png|webp|avif)$/i;
+    const extOk = allowedExt.test(path.extname(file.originalname));
+    const mimeOk = allowedMime.test(file.mimetype);
+
+    if (extOk && mimeOk) {
       return cb(null, true);
     }
     cb(new Error("Solo se permiten archivos de imagen válidos (png, jpg, jpeg, webp, avif)"));
   },
 });
+
+const handleUploadSingle = (req: Request, res: Response, next: NextFunction) => {
+  upload.single("imageFile")(req, res, (err: any) => {
+    if (!err) return next();
+
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+      return res.status(400).json({
+        error: "La imagen supera el límite máximo permitido de 75 MB",
+      });
+    }
+
+    return res.status(400).json({
+      error: err?.message || "Error al validar el archivo de imagen",
+    });
+  });
+};
 
 router.get("/", async (req: Request, res: Response) => {
   try {
@@ -119,14 +153,14 @@ router.post("/cleanup-orphans", async (req: Request, res: Response) => {
         .filter((name): name is string => Boolean(name)),
     );
 
-    const archivosEnDisco = fs.existsSync(uploadDir) ? fs.readdirSync(uploadDir) : [];
+    const archivosEnDisco = fs.existsSync(uploadDir) ? await fsp.readdir(uploadDir) : [];
     const eliminados: string[] = [];
 
     for (const file of archivosEnDisco) {
       if (!archivosEnUso.has(file)) {
         const fullPath = resolveSafeUploadPath(file);
-        if (fullPath && fs.existsSync(fullPath)) {
-          fs.unlinkSync(fullPath);
+        if (fullPath) {
+          await deletePhysicalFile(`/api/hero/image/${file}`);
           eliminados.push(file);
         }
       }
@@ -143,31 +177,24 @@ router.post("/cleanup-orphans", async (req: Request, res: Response) => {
   }
 });
 
-router.post("/", upload.single("imageFile"), async (req: Request, res: Response) => {
-  const uploadedFileSrc = req.file ? `/api/hero/image/${req.file.filename}` : null;
+router.post("/", handleUploadSingle, async (req: Request, res: Response) => {
+  let savedSrc: string | null = null;
 
   try {
-    const rawTitle = req.body.title;
-    const rawImageUrl = req.body.imageUrl;
-
-    const title = rawTitle ? String(rawTitle).trim() : null;
-    const imageUrl = rawImageUrl ? String(rawImageUrl).trim() : "";
-
-    let finalSrc = "";
-
-    if (uploadedFileSrc) {
-      finalSrc = uploadedFileSrc;
-    } else if (imageUrl) {
-      finalSrc = imageUrl;
-    } else {
+    if (!req.file) {
       return res.status(400).json({
-        error: "Debe subir un archivo de imagen o proporcionar una URL",
+        error: "Debes seleccionar o arrastrar un archivo de imagen",
       });
     }
 
+    const rawTitle = req.body.title;
+    const title = rawTitle ? String(rawTitle).trim() : null;
+
+    savedSrc = await saveBufferAsWebp(req.file.buffer, title);
+
     const newSlide = await prisma.hero.create({
       data: {
-        imageUrl: finalSrc,
+        imageUrl: savedSrc,
         title,
         isActive: true,
         isFeatured: req.body.isFeatured === "true" || req.body.isFeatured === true,
@@ -177,9 +204,9 @@ router.post("/", upload.single("imageFile"), async (req: Request, res: Response)
 
     res.status(201).json(newSlide);
   } catch (error: any) {
-    deletePhysicalFile(uploadedFileSrc);
+    await deletePhysicalFile(savedSrc);
     console.error("Error al registrar slide del hero:", error);
-    res.status(500).json({ error: error.message || "Error al registrar el slide" });
+    res.status(500).json({ error: error?.message || "Error al registrar el slide" });
   }
 });
 
@@ -191,24 +218,24 @@ router.put("/featured", async (req: Request, res: Response) => {
       return res.status(400).json({ error: "El formato de featuredIds debe ser un arreglo" });
     }
 
-    await prisma.hero.updateMany({
-      data: { isFeatured: false, order: 0 },
-    });
+    const normalizedIds = featuredIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0);
 
-    if (featuredIds.length > 0) {
-      for (let i = 0; i < featuredIds.length; i++) {
-        const id = Number(featuredIds[i]);
-        const position = i + 1;
-
-        await prisma.hero.update({
+    await prisma.$transaction([
+      prisma.hero.updateMany({
+        data: { isFeatured: false, order: 0 },
+      }),
+      ...normalizedIds.map((id, index) =>
+        prisma.hero.update({
           where: { id },
           data: {
             isFeatured: true,
-            order: position,
+            order: index + 1,
           },
-        });
-      }
-    }
+        }),
+      ),
+    ]);
 
     res.json({ message: "Slots del Hero actualizados con éxito" });
   } catch (error) {
@@ -217,19 +244,16 @@ router.put("/featured", async (req: Request, res: Response) => {
   }
 });
 
-router.put("/:id", upload.single("imageFile"), async (req: Request, res: Response) => {
-  const uploadedFileSrc = req.file ? `/api/hero/image/${req.file.filename}` : null;
+router.put("/:id", handleUploadSingle, async (req: Request, res: Response) => {
+  let savedSrc: string | null = null;
 
   try {
     const idNum = Number(req.params.id);
     if (!Number.isInteger(idNum) || idNum <= 0) {
-      deletePhysicalFile(uploadedFileSrc);
       return res.status(400).json({ error: "ID de slide inválido" });
     }
 
     const title = req.body.title !== undefined ? String(req.body.title).trim() : undefined;
-    const imageUrl =
-      req.body.imageUrl !== undefined ? String(req.body.imageUrl).trim() : undefined;
     const { isActive, isFeatured, order } = req.body;
 
     const existingSlide = await prisma.hero.findUnique({
@@ -237,20 +261,15 @@ router.put("/:id", upload.single("imageFile"), async (req: Request, res: Respons
     });
 
     if (!existingSlide) {
-      deletePhysicalFile(uploadedFileSrc);
       return res.status(404).json({ error: "Slide no encontrado" });
     }
 
     const oldSrc = existingSlide.imageUrl;
     let newSrc = oldSrc;
-    let shouldDeleteOldFile = false;
 
-    if (uploadedFileSrc) {
-      newSrc = uploadedFileSrc;
-      shouldDeleteOldFile = isLocalHeroImage(oldSrc) && oldSrc !== uploadedFileSrc;
-    } else if (imageUrl && imageUrl !== oldSrc) {
-      newSrc = imageUrl;
-      shouldDeleteOldFile = isLocalHeroImage(oldSrc);
+    if (req.file) {
+      savedSrc = await saveBufferAsWebp(req.file.buffer, title ?? existingSlide.title);
+      newSrc = savedSrc;
     }
 
     const updatedSlide = await prisma.hero.update({
@@ -268,13 +287,13 @@ router.put("/:id", upload.single("imageFile"), async (req: Request, res: Respons
       },
     });
 
-    if (shouldDeleteOldFile) {
-      deletePhysicalFile(oldSrc);
+    if (req.file && isLocalHeroImage(oldSrc) && oldSrc !== newSrc) {
+      await deletePhysicalFile(oldSrc);
     }
 
     res.json(updatedSlide);
   } catch (error) {
-    deletePhysicalFile(uploadedFileSrc);
+    await deletePhysicalFile(savedSrc);
     console.error("Error al actualizar slide:", error);
     res.status(500).json({ error: "Error al actualizar el slide" });
   }
@@ -299,7 +318,7 @@ router.delete("/:id", async (req: Request, res: Response) => {
       where: { id: idNum },
     });
 
-    deletePhysicalFile(slideToDelete.imageUrl);
+    await deletePhysicalFile(slideToDelete.imageUrl);
 
     res.json({ message: "Slide eliminado con éxito" });
   } catch (error) {

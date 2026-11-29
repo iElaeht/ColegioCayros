@@ -1,7 +1,25 @@
 import { Router, Request, Response } from "express";
+import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 
 const router = Router();
+const CHUNK_SIZE = 500;
+
+type RawRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): RawRecord {
+  return value && typeof value === "object" ? (value as RawRecord) : {};
+}
+
+function readString(record: RawRecord, ...keys: string[]): string {
+  for (const key of keys) {
+    const val = record[key];
+    if (val !== undefined && val !== null) {
+      return String(val).trim();
+    }
+  }
+  return "";
+}
 
 function parseFechaSegura(valorFecha: unknown): Date | undefined {
   if (!valorFecha) return undefined;
@@ -9,8 +27,38 @@ function parseFechaSegura(valorFecha: unknown): Date | undefined {
   return Number.isNaN(fecha.getTime()) ? undefined : fecha;
 }
 
+function sanitizeIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned = raw
+    .map((id) => String(id ?? "").trim())
+    .filter((id) => id.length > 0);
+  return Array.from(new Set(cleaned));
+}
+
+function getParamId(req: Request, res: Response): string | null {
+  const id = String(req.params.id ?? "").trim();
+  if (!id) {
+    res.status(400).json({ error: "ID de mensaje inválido" });
+    return null;
+  }
+  return id;
+}
+
+function handlePrismaError(
+  res: Response,
+  error: unknown,
+  fallbackMessage: string,
+  notFoundMessage = "Mensaje no encontrado"
+): Response {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+    return res.status(404).json({ error: notFoundMessage });
+  }
+  console.error(`${fallbackMessage}:`, error);
+  return res.status(500).json({ error: fallbackMessage });
+}
+
 // 1. Obtener la lista completa de mensajes para el Dashboard
-router.get("/", async (req: Request, res: Response) => {
+router.get("/", async (_req: Request, res: Response) => {
   try {
     const mensajes = await prisma.mensajeContacto.findMany({
       orderBy: { fecha: "desc" },
@@ -22,14 +70,12 @@ router.get("/", async (req: Request, res: Response) => {
   }
 });
 
-// 2. Obtener un mensaje específico por ID (UUID String)
+// 2. Obtener un mensaje específico por ID
 router.get("/:id", async (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id || "").trim();
-    if (!id) {
-      return res.status(400).json({ error: "ID de mensaje inválido" });
-    }
+  const id = getParamId(req, res);
+  if (!id) return;
 
+  try {
     const mensaje = await prisma.mensajeContacto.findUnique({
       where: { id },
     });
@@ -48,10 +94,11 @@ router.get("/:id", async (req: Request, res: Response) => {
 // 3. Guardar un nuevo mensaje individual desde el formulario público
 router.post("/", async (req: Request, res: Response) => {
   try {
-    const dni = String(req.body?.dni || "").trim();
-    const nombre = String(req.body?.nombre || "").trim();
-    const telefono = String(req.body?.telefono || "").trim();
-    const asunto = String(req.body?.asunto || "").trim();
+    const body = asRecord(req.body);
+    const dni = readString(body, "dni", "DNI");
+    const nombre = readString(body, "nombre", "NOMBRE");
+    const telefono = readString(body, "telefono", "TELEFONO");
+    const asunto = readString(body, "asunto", "ASUNTO");
 
     if (!dni || !nombre || !telefono || !asunto) {
       return res.status(400).json({ error: "Todos los campos son obligatorios" });
@@ -64,45 +111,65 @@ router.post("/", async (req: Request, res: Response) => {
     return res.status(201).json({ success: true, data: nuevoMensaje });
   } catch (error) {
     console.error("Error al guardar mensaje:", error);
-    return res.status(500).json({ error: "No se pudo guardar el mensaje en la base de datos" });
+    return res
+      .status(500)
+      .json({ error: "No se pudo guardar el mensaje en la base de datos" });
   }
 });
 
-// 3.1. Importación masiva de mensajes (Desde Excel / CSV)
+// 3.1. Importación masiva de mensajes (Desde Excel / CSV / JSON)
 router.post("/importar", async (req: Request, res: Response) => {
   try {
-    const { mensajes } = req.body;
+    const body = asRecord(req.body);
+    const rawList = Array.isArray(req.body)
+      ? req.body
+      : Array.isArray(body.mensajes)
+        ? body.mensajes
+        : Array.isArray(body.data)
+          ? body.data
+          : null;
 
-    if (!Array.isArray(mensajes) || mensajes.length === 0) {
-      return res.status(400).json({ error: "No se proporcionaron datos válidos para importar" });
+    if (!rawList || rawList.length === 0) {
+      return res
+        .status(400)
+        .json({ error: "No se proporcionaron datos válidos para importar" });
     }
 
-    const datosAInsertar = mensajes
-      .map((msg: any) => {
-        const fechaParseada = parseFechaSegura(msg?.fecha ?? msg?.FECHA);
+    const datosAInsertar = rawList
+      .map((item) => {
+        const record = asRecord(item);
+        const fechaParseada = parseFechaSegura(record.fecha ?? record.FECHA);
         return {
-          dni: String(msg?.dni ?? msg?.DNI ?? "").trim(),
-          nombre: String(msg?.nombre ?? msg?.NOMBRE ?? "").trim(),
-          telefono: String(msg?.telefono ?? msg?.TELEFONO ?? "").trim(),
-          asunto: String(msg?.asunto ?? msg?.ASUNTO ?? "").trim(),
+          dni: readString(record, "dni", "DNI"),
+          nombre: readString(record, "nombre", "NOMBRE"),
+          telefono: readString(record, "telefono", "TELEFONO"),
+          asunto: readString(record, "asunto", "ASUNTO"),
           ...(fechaParseada ? { fecha: fechaParseada } : {}),
         };
       })
       .filter((item) => item.dni || item.nombre || item.telefono || item.asunto);
 
     if (datosAInsertar.length === 0) {
-      return res.status(400).json({ error: "No hay filas con datos válidos para importar" });
+      return res
+        .status(400)
+        .json({ error: "No hay filas con datos válidos para importar" });
     }
 
-    const resultado = await prisma.mensajeContacto.createMany({
-      data: datosAInsertar,
-      skipDuplicates: true,
-    });
+    let totalImportados = 0;
+
+    for (let i = 0; i < datosAInsertar.length; i += CHUNK_SIZE) {
+      const lote = datosAInsertar.slice(i, i + CHUNK_SIZE);
+      const resultado = await prisma.mensajeContacto.createMany({
+        data: lote,
+        skipDuplicates: true,
+      });
+      totalImportados += resultado.count;
+    }
 
     return res.status(201).json({
       success: true,
-      message: `${resultado.count} registros importados correctamente`,
-      count: resultado.count,
+      message: `${totalImportados} registros importados correctamente`,
+      count: totalImportados,
     });
   } catch (error) {
     console.error("Error en la importación masiva de mensajes:", error);
@@ -112,90 +179,92 @@ router.post("/importar", async (req: Request, res: Response) => {
   }
 });
 
-// 3.2. Eliminación masiva de mensajes seleccionados
-router.post("/eliminar-masivo", async (req: Request, res: Response) => {
+// 3.2. Eliminación masiva de mensajes seleccionados (sin límite para el usuario)
+async function handleBulkDelete(req: Request, res: Response) {
   try {
-    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
-    const ids: string[] = Array.from<string>(
-      new Set<string>(
-        rawIds
-          .map((id: unknown): string => String(id ?? "").trim())
-          .filter((id: string): id is string => id.length > 0),
-      ),
-    );
+    const body = asRecord(req.body);
+    const ids = sanitizeIds(body.ids);
 
     if (ids.length === 0) {
-      return res.status(400).json({ error: "Debes enviar al menos un ID válido para eliminar" });
+      return res
+        .status(400)
+        .json({ error: "Debes enviar al menos un ID válido para eliminar" });
     }
 
-    const resultado = await prisma.mensajeContacto.deleteMany({
-      where: { id: { in: ids } },
-    });
+    let totalEliminados = 0;
+
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      const lote = ids.slice(i, i + CHUNK_SIZE);
+      const resultado = await prisma.mensajeContacto.deleteMany({
+        where: { id: { in: lote } },
+      });
+      totalEliminados += resultado.count;
+    }
 
     return res.status(200).json({
       success: true,
-      message: `${resultado.count} mensaje(s) eliminado(s) correctamente`,
-      count: resultado.count,
+      message: `${totalEliminados} mensaje(s) eliminado(s) correctamente`,
+      count: totalEliminados,
     });
   } catch (error) {
     console.error("Error al eliminar mensajes en masa:", error);
-    return res.status(500).json({ error: "No se pudieron eliminar los mensajes seleccionados" });
+    return res
+      .status(500)
+      .json({ error: "No se pudieron eliminar los mensajes seleccionados" });
   }
-});
+}
+
+router.post("/eliminar-masivo", handleBulkDelete);
+router.delete("/", handleBulkDelete);
 
 // 4. Actualizar un mensaje existente por ID
 router.put("/:id", async (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id || "").trim();
-    if (!id) {
-      return res.status(400).json({ error: "ID de mensaje inválido" });
-    }
+  const id = getParamId(req, res);
+  if (!id) return;
 
-    const dni = req.body?.dni !== undefined ? String(req.body.dni).trim() : undefined;
-    const nombre = req.body?.nombre !== undefined ? String(req.body.nombre).trim() : undefined;
-    const telefono =
-      req.body?.telefono !== undefined ? String(req.body.telefono).trim() : undefined;
-    const asunto = req.body?.asunto !== undefined ? String(req.body.asunto).trim() : undefined;
+  try {
+    const body = asRecord(req.body);
+    const dataToUpdate: Prisma.MensajeContactoUpdateInput = {};
+
+    if ("dni" in body || "DNI" in body) {
+      dataToUpdate.dni = readString(body, "dni", "DNI");
+    }
+    if ("nombre" in body || "NOMBRE" in body) {
+      dataToUpdate.nombre = readString(body, "nombre", "NOMBRE");
+    }
+    if ("telefono" in body || "TELEFONO" in body) {
+      dataToUpdate.telefono = readString(body, "telefono", "TELEFONO");
+    }
+    if ("asunto" in body || "ASUNTO" in body) {
+      dataToUpdate.asunto = readString(body, "asunto", "ASUNTO");
+    }
 
     const mensajeActualizado = await prisma.mensajeContacto.update({
       where: { id },
-      data: {
-        ...(dni !== undefined && { dni }),
-        ...(nombre !== undefined && { nombre }),
-        ...(telefono !== undefined && { telefono }),
-        ...(asunto !== undefined && { asunto }),
-      },
+      data: dataToUpdate,
     });
 
     return res.status(200).json({ success: true, data: mensajeActualizado });
-  } catch (error: any) {
-    if (error?.code === "P2025") {
-      return res.status(404).json({ error: "Mensaje no encontrado" });
-    }
-    console.error("Error al actualizar el mensaje:", error);
-    return res.status(500).json({ error: "No se pudo actualizar el mensaje" });
+  } catch (error) {
+    return handlePrismaError(res, error, "No se pudo actualizar el mensaje");
   }
 });
 
 // 5. Eliminar un mensaje por ID
 router.delete("/:id", async (req: Request, res: Response) => {
-  try {
-    const id = String(req.params.id || "").trim();
-    if (!id) {
-      return res.status(400).json({ error: "ID de mensaje inválido" });
-    }
+  const id = getParamId(req, res);
+  if (!id) return;
 
+  try {
     await prisma.mensajeContacto.delete({
       where: { id },
     });
 
-    return res.status(200).json({ success: true, message: "Mensaje eliminado correctamente" });
-  } catch (error: any) {
-    if (error?.code === "P2025") {
-      return res.status(404).json({ error: "Mensaje no encontrado" });
-    }
-    console.error("Error al eliminar el mensaje:", error);
-    return res.status(500).json({ error: "No se pudo eliminar el mensaje" });
+    return res
+      .status(200)
+      .json({ success: true, message: "Mensaje eliminado correctamente" });
+  } catch (error) {
+    return handlePrismaError(res, error, "No se pudo eliminar el mensaje");
   }
 });
 

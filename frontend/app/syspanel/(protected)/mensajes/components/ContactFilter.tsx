@@ -1,7 +1,15 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback } from "react";
-import { Search, ArrowUpDown, X, ChevronDown, Check, ArrowLeftRight } from "lucide-react";
+import {
+  Search,
+  ArrowUpDown,
+  X,
+  ChevronDown,
+  Check,
+  ArrowLeftRight,
+  RefreshCw,
+} from "lucide-react";
 import CustomDatePicker from "../../../../components/ui/CustomDatePicker";
 import ExportImportModal from "../../components/ExportImport";
 
@@ -12,8 +20,13 @@ interface ContactFilterProps<T extends object> {
   setSelectedDate: (value: string) => void;
   sortOrder: string;
   setSortOrder: (value: string) => void;
+  onClearFilters?: () => void;
+  onRefresh?: () => Promise<void> | void;
+  isRefreshing?: boolean;
   exportData: T[];
-  onImportData?: (importedJson: Record<string, unknown>[]) => Promise<void> | void;
+  onImportData?: (
+    importedJson: Record<string, unknown>[]
+  ) => Promise<void> | void;
 }
 
 const SORT_OPTIONS = [
@@ -30,6 +43,9 @@ export default function ContactFilter<T extends object>({
   setSelectedDate,
   sortOrder,
   setSortOrder,
+  onClearFilters,
+  onRefresh,
+  isRefreshing = false,
   exportData,
   onImportData,
 }: ContactFilterProps<T>) {
@@ -37,13 +53,16 @@ export default function ContactFilter<T extends object>({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const sortRef = useRef<HTMLDivElement>(null);
 
-  const hasFilters = searchTerm !== "" || selectedDate !== "" || sortOrder !== "recientes";
+  const hasFilters =
+    searchTerm !== "" || selectedDate !== "" || sortOrder !== "recientes";
 
   const closeDropdown = useCallback(() => {
     setIsSortOpen(false);
   }, []);
 
   useEffect(() => {
+    if (!isSortOpen) return;
+
     const handleClickOutside = (event: MouseEvent) => {
       if (sortRef.current && !sortRef.current.contains(event.target as Node)) {
         closeDropdown();
@@ -51,7 +70,7 @@ export default function ContactFilter<T extends object>({
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isSortOpen) {
+      if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         closeDropdown();
@@ -68,6 +87,10 @@ export default function ContactFilter<T extends object>({
   }, [isSortOpen, closeDropdown]);
 
   const handleClearFilters = () => {
+    if (onClearFilters) {
+      onClearFilters();
+      return;
+    }
     setSearchTerm("");
     setSelectedDate("");
     setSortOrder("recientes");
@@ -78,8 +101,8 @@ export default function ContactFilter<T extends object>({
 
   return (
     <>
-      <div className="bg-white p-4 sm:p-5 border border-slate-200/85 rounded-3xl shadow-sm flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 select-none w-full">
-        <div className="relative w-full lg:w-80 group">
+      <section className="bg-white p-4 sm:p-5 border border-slate-200/90 rounded-2xl flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3 w-full">
+        <div className="relative w-full xl:w-72 shrink-0 group">
           <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#16275d] transition-colors">
             <Search className="w-4 h-4" />
           </span>
@@ -88,26 +111,30 @@ export default function ContactFilter<T extends object>({
             placeholder="Buscar por DNI, nombre o teléfono..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-10 pr-10 py-3 lg:py-2.5 bg-slate-50/80 hover:bg-slate-50 border border-slate-200/90 rounded-2xl lg:rounded-xl text-xs font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#16275d]/10 focus:border-[#16275d] focus:bg-white transition-all shadow-xs"
+            className="w-full pl-10 pr-9 py-2.5 bg-slate-50/70 focus:bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#16275d] transition-colors"
           />
           {searchTerm && (
             <button
               type="button"
               onClick={() => setSearchTerm("")}
-              className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+              className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
               title="Limpiar búsqueda"
+              aria-label="Limpiar búsqueda"
             >
               <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-3 lg:gap-2.5 w-full lg:w-auto">
-          <div className="w-full lg:w-auto">
-            <CustomDatePicker selectedDate={selectedDate} onChange={setSelectedDate} />
+        <div className="flex flex-wrap items-center justify-start xl:justify-end gap-2 w-full xl:w-auto">
+          <div className="w-full sm:w-auto shrink-0">
+            <CustomDatePicker
+              selectedDate={selectedDate}
+              onChange={setSelectedDate}
+            />
           </div>
 
-          <div className="relative w-full lg:w-auto" ref={sortRef}>
+          <div className="relative w-full sm:w-auto shrink-0" ref={sortRef}>
             <button
               type="button"
               onClick={(e) => {
@@ -118,10 +145,10 @@ export default function ContactFilter<T extends object>({
                   setIsSortOpen(true);
                 }
               }}
-              className={`w-full lg:w-auto flex items-center justify-between gap-2.5 px-3.5 py-3 lg:py-2.5 border rounded-2xl lg:rounded-xl text-xs font-semibold transition-all cursor-pointer shadow-xs bg-slate-50/80 hover:bg-slate-50 outline-none ${
+              className={`w-full sm:w-auto flex items-center justify-between gap-2.5 px-3.5 py-2.5 border rounded-xl text-xs font-semibold transition-colors cursor-pointer bg-slate-50/70 hover:bg-slate-50 outline-none ${
                 isSortOpen
-                  ? "border-[#16275d] text-[#16275d] ring-2 ring-[#16275d]/10 bg-white"
-                  : "border-slate-200/90 text-slate-700"
+                  ? "border-[#16275d] text-[#16275d] bg-white"
+                  : "border-slate-200 text-slate-700"
               }`}
             >
               <div className="flex items-center gap-2 truncate">
@@ -136,7 +163,7 @@ export default function ContactFilter<T extends object>({
             </button>
 
             {isSortOpen && (
-              <div className="absolute left-0 lg:right-0 lg:left-auto mt-2 w-full lg:w-56 bg-white border border-slate-200 rounded-2xl shadow-xl z-[99999] overflow-hidden p-1.5 animate-in fade-in zoom-in-95 duration-150">
+              <div className="absolute left-0 xl:right-0 xl:left-auto mt-2 w-full sm:w-56 bg-white border border-slate-200 rounded-2xl shadow-xl z-[99999] overflow-hidden p-1.5">
                 {SORT_OPTIONS.map((option) => {
                   const isSelected = sortOrder === option.id;
                   return (
@@ -148,10 +175,10 @@ export default function ContactFilter<T extends object>({
                         setSortOrder(option.id);
                         closeDropdown();
                       }}
-                      className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer outline-none ${
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-colors cursor-pointer outline-none ${
                         isSelected
-                          ? "text-[#16275d] bg-[#16275d]/10 font-bold"
-                          : "text-slate-700 hover:bg-slate-50"
+                          ? "text-[#16275d] bg-[#16275d]/8 font-bold"
+                          : "text-slate-700 hover:bg-slate-50 font-medium"
                       }`}
                     >
                       <span className="truncate">{option.label}</span>
@@ -169,25 +196,42 @@ export default function ContactFilter<T extends object>({
             <button
               type="button"
               onClick={handleClearFilters}
-              className="w-full lg:w-auto flex items-center justify-center gap-1.5 px-3.5 py-3 lg:py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200/60 text-xs font-bold rounded-2xl lg:rounded-xl transition-all shadow-xs shrink-0 cursor-pointer animate-in fade-in duration-200 outline-none"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-rose-50/70 hover:bg-rose-50 text-rose-600 border border-rose-200/80 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer outline-none"
               title="Limpiar filtros"
             >
-              <X className="w-3.5 h-3.5 text-rose-500" />
+              <X className="w-3.5 h-3.5 shrink-0" />
               <span>Limpiar</span>
+            </button>
+          )}
+
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={() => void onRefresh()}
+              disabled={isRefreshing}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-slate-50/80 hover:bg-slate-100 disabled:opacity-60 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer outline-none"
+              title="Actualizar mensajes"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#16275d] shrink-0 ${
+                  isRefreshing ? "animate-spin" : ""
+                }`}
+              />
+              <span>Actualizar</span>
             </button>
           )}
 
           <button
             type="button"
             onClick={() => setIsModalOpen(true)}
-            className="w-full lg:w-auto flex items-center justify-center gap-2 px-4 lg:px-3.5 py-3 lg:py-2.5 bg-amber-400 hover:bg-amber-500 text-[#111c38] text-xs font-bold rounded-2xl lg:rounded-xl transition-all shadow-xs shrink-0 cursor-pointer outline-none border border-amber-300/50"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer outline-none"
             title="Exportar o Importar datos"
           >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
             <span>Exportar / Importar</span>
           </button>
         </div>
-      </div>
+      </section>
 
       <ExportImportModal
         isOpen={isModalOpen}

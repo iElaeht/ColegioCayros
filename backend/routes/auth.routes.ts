@@ -4,14 +4,15 @@ import { prisma } from "../db";
 
 const router = Router();
 
-// Endpoint de login para administradores
 router.post("/login", async (req: Request, res: Response) => {
   try {
     const rawUsuario = req.body.usuario ?? req.body.dni;
     const { password } = req.body;
 
     if (!rawUsuario || !password) {
-      return res.status(400).json({ error: "El usuario y la contraseña son obligatorios" });
+      return res
+        .status(400)
+        .json({ error: "El usuario y la contraseña son obligatorios" });
     }
 
     const cleanUsuario = String(rawUsuario).trim();
@@ -25,7 +26,16 @@ router.post("/login", async (req: Request, res: Response) => {
       return res.status(401).json({ error: "Credenciales inválidas" });
     }
 
-    const passwordValida = await bcrypt.compare(cleanPassword, usuarioEncontrado.password);
+    if (!usuarioEncontrado.activo) {
+      return res
+        .status(403)
+        .json({ error: "Este usuario se encuentra desactivado" });
+    }
+
+    const passwordValida = await bcrypt.compare(
+      cleanPassword,
+      usuarioEncontrado.password
+    );
 
     if (!passwordValida) {
       return res.status(401).json({ error: "Credenciales inválidas" });
@@ -36,7 +46,10 @@ router.post("/login", async (req: Request, res: Response) => {
       message: "¡Bienvenido al sistema!",
       usuario: {
         id: usuarioEncontrado.id,
+        nombre: usuarioEncontrado.nombre,
         usuario: usuarioEncontrado.usuario,
+        rol: usuarioEncontrado.rol,
+        genero: usuarioEncontrado.genero,
       },
     });
   } catch (error) {
